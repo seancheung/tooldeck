@@ -8,7 +8,7 @@ English | [简体中文](user-guide.zh-CN.md) · [Project overview](../README.md
 2. Select the tool and open **Information**. Check the tool ID, version, supported platforms, host API, runtime version and package requirements before installing.
 3. Select **Install** if the tool needs an environment. Every Python tool gets a private `.venv`; uv uses a compatible local Python and installs packages only when the tool declares them. Node.js tools with dependencies use npm. Bash and PowerShell tools use the system shell.
 4. Open **Docs** to read the tool's instructions. If **Tool settings** is available, configure reusable values such as executable paths and save them.
-5. Open **Actions**, select an action and fill in its parameters. For a multi-file field you can add more files or remove individual entries. Changing a parameter may reveal other required fields. Choose an output path when the tool asks for one, then select **Run**.
+5. Open **Actions**, select an action and fill in its parameters. Drop files or folders the tool will read onto the corresponding field, or use the browse button. Multi-file fields let you add several files at once and remove individual entries. Use the browse button to choose an output file or folder. Changing a parameter may reveal other required fields. Once the parameters are ready, select **Run**.
 6. Follow progress and logs in the result pane. Depending on the tool, results can include tables and clickable file or directory links. **Stop run** cancels an active job. A tool's own instructions specify whether a later run can resume interrupted work.
 
 Use the sidebar search to find an imported tool. The star in the tool header adds it to **Favorites**.

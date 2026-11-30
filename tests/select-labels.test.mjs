@@ -1,29 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
-import { createRequire } from 'node:module';
-import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { loadComponent } from './load-component.mjs';
 
-const require = createRequire(import.meta.url);
-function loadComponent(filename, imports = {}) {
-  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX }
-  }).outputText;
-  const compiled = { exports: {} };
-  new Function('require', 'module', 'exports', code)(name => {
-    if (Object.hasOwn(imports, name)) return imports[name];
-    if (name.startsWith('.') || name.startsWith('@/')) {
-      const base = name.startsWith('@/') ? path.resolve('src', name.slice(2)) : path.resolve(path.dirname(filename), name);
-      const local = ['.tsx', '.ts'].map(ext => base + ext).find(file => fs.existsSync(file));
-      if (local) return loadComponent(local);
-    }
-    return require(name);
-  }, compiled, compiled.exports);
-  return compiled.exports;
-}
 const uiChinese = JSON.parse(fs.readFileSync('src/locales/ui.zh-CN.json', 'utf8'));
 const i18n = loadComponent('src/i18n.ts', { './locales/ui.zh-CN.json': uiChinese });
 const { FieldForm } = loadComponent('src/FieldForm.tsx', {

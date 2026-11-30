@@ -27,6 +27,14 @@ fn fixture(name: &str) -> (Config, String) {
 }
 fn flag() -> Arc<AtomicBool> { Arc::new(AtomicBool::new(false)) }
 
+#[tokio::test]
+async fn dropped_path_kinds_preserves_order_for_mixed_paths() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = dir.join("Cargo.toml");
+    let kinds = crate::dropped_path_kinds(vec![file.join("missing"), dir, file]).await.unwrap();
+    assert_eq!(kinds, [None, Some("directory"), Some("file")]);
+}
+
 #[test]
 fn delete_preserves_settings_only_when_selected_for_retention() {
     for keep in [false, true] {
@@ -279,7 +287,7 @@ fn saved_locale_drives_catalog_and_document_variants() {
     let example: Value = serde_yaml::from_str(include_str!("../../examples/python-example/manifest.yaml")).unwrap();
     for (locale, name, title, path) in [
         ("en", "Python Example", "User guide", "README.md"),
-        ("zh-CN", example["name"]["zh-CN"].as_str().unwrap(), example["docs"].as_array().unwrap().iter().find(|doc| doc["locale"] == "zh-CN").unwrap()["title"].as_str().unwrap(), "README.zh.md"),
+        ("zh-CN", example["name"]["zh-CN"].as_str().unwrap(), example["docs"].as_array().unwrap().iter().find(|doc| doc["locale"] == "zh-CN").unwrap()["title"].as_str().unwrap(), "README.zh-CN.md"),
     ] {
         config.locale = locale.into();
         write_json(&file, &config).unwrap();

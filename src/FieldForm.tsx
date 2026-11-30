@@ -4,10 +4,12 @@ import Tooltip from './components/ui/tooltip';
 import Checkbox from './components/ui/checkbox';
 import { Button, Input, Textarea, FormSelect } from './components/controls';
 import { equal } from './paramForm';
+import { PathDropZone } from './PathDropZone';
+import { mergeFilePaths } from './pathDrop';
 import { useTranslator } from './i18n';
 import { FolderOpenIcon, XIcon } from '@phosphor-icons/react';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { Condition, Field, Json } from './types';
 
 export function defaults(fields: Record<string, Field> = {}) {
@@ -42,7 +44,12 @@ export function FieldForm({ fields = {}, values, onChange, onCommit, disabled = 
     if (value === undefined) delete next[key]; else next[key] = value;
     return next;
   }
-  return <div className="fields">{Object.entries(fields).filter(([, field]) => field.visible !== false && (!field.availableWhen || matches(field.availableWhen, fields, values))).map(([key, field]) => <FieldInput key={JSON.stringify([key, field.revision])} name={key} field={field} value={values[key]} disabled={disabled} set={value => onChange(snapshot(key, value))} commit={value => onCommit?.(key, snapshot(key, value))} />)}</div>;
+  function setValue(key: string, value: Json | undefined) {
+    const next = snapshot(key, value);
+    latestValues.current = next;
+    onChange(next);
+  }
+  return <div className="fields">{Object.entries(fields).filter(([, field]) => field.visible !== false && (!field.availableWhen || matches(field.availableWhen, fields, values))).map(([key, field]) => <FieldInput key={JSON.stringify([key, field.revision])} name={key} field={field} value={values[key]} disabled={disabled} set={value => setValue(key, value)} commit={value => onCommit?.(key, snapshot(key, value))} />)}</div>;
 }
 function FieldInput({ name, field, value, set, commit, disabled }: { name: string; field: Field; value: Json|undefined; set: (v: Json|undefined) => void; commit: (v: Json|undefined) => void; disabled: boolean }) {
   const tr = useTranslator();
@@ -52,11 +59,17 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
   const component = field.ui?.component || (schema.enum ? 'select' : schema.type === 'boolean' ? 'checkbox' : ['number', 'integer'].includes(schema.type) ? 'number' : ['array', 'object'].includes(schema.type) ? 'json' : 'text');
   const pathPicker = component === 'file' || component === 'directory';
   const multiple = component === 'file' && field.ui?.multiple === true;
+  const mode = field.ui?.mode;
+  const saveFile = component === 'file' && !multiple && mode === 'save';
+  // Some older manifests identify destinations only by allowing paths that do not exist yet.
+  const acceptsDrop = pathPicker && (mode === undefined ? field.path?.mustExist !== false : mode === 'open');
+  const filters = component === 'file' ? field.ui?.filters : undefined;
   const label = field.ui?.label || name;
   const id = `field-${name}`;
   const description = field.ui?.description?.trim();
   const descriptionId = description ? `description-${id}` : undefined;
   const committed = useRef(value);
+  useLayoutEffect(() => { if (pathPicker) committed.current = value; }, [pathPicker, value]);
   function commitValue(next: Json | undefined) {
     if (equal(committed.current, next)) return;
     committed.current = next;
@@ -66,36 +79,37 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
     set(next);
     commitValue(next);
   }
+  function choosePaths(paths: string[]) {
+    if (multiple) {
+      choose(mergeFilePaths(committed.current, paths));
+    } else {
+      const [path] = paths;
+      const extension = filters?.[0]?.extensions[0];
+      const filename = path.split(/[\\/]/).pop() || '';
+      choose(saveFile && extension && extension !== '*' && !filename.includes('.') ? `${path}.${extension}` : path);
+    }
+    setError('');
+  }
   async function browse() {
     try {
-      const filters = component === 'file' ? field.ui?.filters : undefined;
-      const saving = component === 'file' && !multiple && field.ui?.mode === 'save';
-      const picked = saving ? await save({ title: label, defaultPath: typeof value === 'string' ? value : undefined, filters }) : await open({ title: label, directory: component === 'directory', multiple, filters });
-      if (multiple && picked) {
-        choose([...new Set([...(Array.isArray(value) ? value as string[] : []), ...(Array.isArray(picked) ? picked : [picked])])]);
-        setError('');
-      } else if (typeof picked === 'string') {
-        const extension = filters?.[0]?.extensions[0];
-        const filename = picked.split(/[\\/]/).pop() || '';
-        choose(saving && extension && extension !== '*' && !filename.includes('.') ? `${picked}.${extension}` : picked);
-        setError('');
-      }
+      const picked = saveFile ? await save({ title: label, defaultPath: typeof value === 'string' ? value : undefined, filters }) : await open({ title: label, directory: component === 'directory', multiple, filters });
+      if (picked) choosePaths(Array.isArray(picked) ? picked : [picked]);
     } catch (e) { setError(String(e)); }
   }
   const textProps = {
-    id, 'aria-describedby': descriptionId, placeholder: field.ui?.placeholder, required: field.required,
+    id, 'aria-describedby': descriptionId, placeholder: field.ui?.placeholder ?? (acceptsDrop ? tr(component === 'directory' ? 'Drop a folder here' : 'Drop a file here') : undefined), required: field.required,
     minLength: schema.minLength, maxLength: schema.maxLength, value: value === undefined ? '' : String(value),
     disabled, readOnly: pathPicker, autoComplete: 'off', onBlur: () => commitValue(value),
   };
   const fieldLabel = <>{label}{field.required && <span className="required"> *</span>}</>;
-  return <div className="field">
+  const contents = <>
     {component !== 'checkbox' && <label htmlFor={id}>{fieldLabel}</label>}
     {component === 'checkbox' ? <Checkbox id={id} aria-describedby={descriptionId} value={value === true} disabled={disabled} onChange={choose} label={fieldLabel}/>
       : component === 'select' ? <FormSelect id={id} aria-describedby={descriptionId} required={field.required} disabled={disabled} value={value === undefined ? '' : String((schema.enum || []).findIndex((option: Json) => equal(option, value)))} onChange={index => choose(index === '' ? undefined : schema.enum?.[Number(index)])} placeholder={field.ui?.placeholder || tr("Select…")} options={(schema.enum || []).map((option: Json, index: number) => ({value:String(index),label:field.ui?.options?.find(item => equal(item.value, option))?.label ?? String(option)}))}/>
       : multiple ? <div className="file-selection">
           <div className="input-group w-full">
             <Input id={id} aria-describedby={descriptionId} readOnly disabled={disabled}
-              placeholder={tr("No files selected")}
+              placeholder={field.ui?.placeholder ?? tr(acceptsDrop ? "Drop files here" : "No files selected")}
               value={Array.isArray(value) && value.length > 0 ? tr("{count} files selected", {count: value.length}) : ''}/>
             <Tooltip content={tr("Choose files")}>
               <Button type="button" variant="secondary" shape="square" aria-label={tr("Choose files")} disabled={disabled} onClick={browse}>
@@ -119,6 +133,10 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
         {value.map((path, index) => <div className="selected-file" key={String(path)}><Tooltip content={String(path)} className="break-all"><span tabIndex={0}>{String(path)}</span></Tooltip><Tooltip content={tr("Remove file")}><Button type="button" className="file-remove" aria-label={tr("Remove {name}", {name:String(path)})} disabled={disabled} onClick={() => choose(value.filter((_, i) => i !== index))}><XIcon size={16} aria-hidden="true"/></Button></Tooltip></div>)}
       </div>
     )}
-    {error && <p className="error-text">{error}</p>}
-  </div>;
+    {error && <p className="error-text" role="alert">{error}</p>}
+  </>;
+  return acceptsDrop
+    ? <PathDropZone className="field" kind={component} multiple={multiple} filters={filters} disabled={disabled}
+        onPaths={choosePaths} onError={setError}>{contents}</PathDropZone>
+    : <div className="field">{contents}</div>;
 }

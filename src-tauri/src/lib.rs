@@ -32,6 +32,16 @@ fn clear_run_logs(state: State<AppState>) -> Result<usize> {
 #[tauri::command]
 fn detect_runtimes() -> storage::Detection { storage::detect() }
 #[tauri::command]
+async fn dropped_path_kinds(paths: Vec<PathBuf>) -> Result<Vec<Option<&'static str>>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths.into_iter().map(|path| match path.metadata() {
+            Ok(metadata) if metadata.is_file() => Some("file"),
+            Ok(metadata) if metadata.is_dir() => Some("directory"),
+            _ => None,
+        }).collect()
+    }).await.map_err(error)
+}
+#[tauri::command]
 fn save_config(state: State<AppState>, config: Config) -> Result<Config> {
     if !state.jobs.lock().map_err(error)?.is_empty() { return Err("Wait for running jobs before changing settings".into()); }
     if !matches!(config.locale.as_str(), "en" | "zh-CN") { return Err("Unsupported display language".into()); }
@@ -143,7 +153,7 @@ pub fn run() {
             app.manage(AppState { config_file, config: Mutex::new(config), jobs: Mutex::new(HashMap::new()) });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_config, clear_run_logs, detect_runtimes, save_config, list_tools, read_tool_icon, import_tool, save_tool_settings, read_document, read_dependencies, open_target, execute_job, cancel_job])
+        .invoke_handler(tauri::generate_handler![get_config, clear_run_logs, detect_runtimes, dropped_path_kinds, save_config, list_tools, read_tool_icon, import_tool, save_tool_settings, read_document, read_dependencies, open_target, execute_job, cancel_job])
         .run(tauri::generate_context!())
         .expect("Unable to start ToolDeck");
 }

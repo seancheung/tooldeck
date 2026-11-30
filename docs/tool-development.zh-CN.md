@@ -169,7 +169,7 @@ quality:
   schema: { type: integer, minimum: 0, maximum: 51 }
 ~~~
 
-- 文件和目录选择器返回绝对路径。选择保存位置用 `mode: save`，选择输入用 `mode: open`。多选需要在 open 模式的 file 控件上开启，并将字段声明为字符串数组。后缀筛选填写不带点的扩展名。用 `path.kind` 和 `mustExist` 校验所选路径，由脚本决定如何创建或覆盖产物。
+- 文件和目录选择器返回绝对路径。读取输入用 `mode: open`，支持拖放。工具要写入的文件或目录用 `mode: save`，包括同时存放输入和结果的已有目录。用户通过浏览按钮选择这些位置。多选需要在 open 模式的 file 控件上开启，并将字段声明为字符串数组。后缀筛选填写不带点的扩展名。用 `path.kind` 和 `mustExist` 校验所选路径，由脚本决定如何创建或覆盖产物。
 - select 提交原始枚举值，选项标签仅控制显示。操作参数的 `availableWhen` 可读取同一操作的其他参数。隐藏字段按非必填处理；已提供的值仍会经过校验，也可能传入脚本。
 - 比较运算支持 `eq`、`not`、`gt`、`gte`、`lt`、`lte`。`{op: 'null', key: x}` 判断字段缺失或为 null，`notNull` 与其相反，`empty` 同时匹配缺失、null 和空字符串。复合条件使用 `{op: and, cond: [...]}` 或 `or`，支持嵌套。
 

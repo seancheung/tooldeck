@@ -33,6 +33,8 @@ import { DotsThreeIcon, FunctionIcon, CubeIcon, DesktopIcon, PlugsIcon, Magnifyi
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FieldForm, defaults } from './FieldForm';
+import { PathDropZone } from './PathDropZone';
+import { createDropHandler } from './pathDrop';
 import type { Config, Detection, Event, Json, Run, Tool } from './types';
 
 const runtimeLabel: Record<string,string> = { python: 'Python', nodejs: 'Node.js', bash: 'Bash', powershell: 'PowerShell' };
@@ -200,21 +202,19 @@ export default function App() {
     finally { setImporting(false); cancelImport(); }
   }
   useEffect(() => {
-
     let disposed = false; let unlisten: (() => void) | undefined;
+    const route = createDropHandler(sidebar.current, over => setDragOver(over && !importLock.current), paths => {
+      if (importLock.current) return;
+      if (paths.length !== 1 || !paths[0].toLowerCase().endsWith('.zip')) { setMessage(tr("Drop one ZIP tool package at a time.")); return; }
+      void prepareImport(paths[0]);
+    });
     getCurrentWebview().onDragDropEvent(({ payload }) => {
-      if (payload.type === 'leave') { setDragOver(false); return; }
-      const rect = sidebar.current?.getBoundingClientRect();
-      const x = payload.position.x / window.devicePixelRatio, y = payload.position.y / window.devicePixelRatio;
-      const inside = !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-      setDragOver(inside && !importLock.current && payload.type !== 'drop');
-      if (payload.type === 'drop' && inside && !importLock.current) {
-        if (payload.paths.length !== 1 || !payload.paths[0].toLowerCase().endsWith('.zip')) { setMessage(tr("Drop one ZIP tool package at a time.")); return; }
-        void prepareImport(payload.paths[0]);
-      }
+      if (!disposed) route(payload);
     }).then(fn => { if (disposed) fn(); else unlisten = fn; }).catch(e => setMessage(String(e)));
-    return () => { disposed = true; unlisten?.(); };
-  }, []);  async function execute(operation: string) {
+    return () => { disposed = true; unlisten?.(); route({type: 'leave'}); };
+  }, [locale]);
+
+  async function execute(operation: string) {
     if (!tool || busy || (operation === "run" && (formDisabled || hooks.isPending()))) return;
     if (operation === 'uninstall') {
       try {
@@ -307,9 +307,30 @@ function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Confi
     setClearing(true);setLogMessage('');
     try{const count=await invoke<number>('clear_run_logs');setLogMessage(tr("Cleared {count} run logs", { count }));}catch(e){error(String(e));}finally{setClearing(false);}
   }
-  async function choose(field:keyof Config){try{const value=await open({directory:field==='dataDir',multiple:false,title:field==='dataDir'?tr("Choose application data directory"):tr("Choose executable")});if(typeof value==='string')setDraft(d=>({...d,[field]:value}));}catch(e){error(String(e));}}
+  type PathSetting = 'nodePath' | 'uvPath' | 'dataDir';
+  function updatePath(field: PathSetting, path: string) {
+    setDraft(current => ({...current, [field]: path}));
+  }
+  async function choose(field:PathSetting){try{const value=await open({directory:field==='dataDir',multiple:false,title:field==='dataDir'?tr("Choose application data directory"):tr("Choose executable")});if(typeof value==='string')updatePath(field, value);}catch(e){error(String(e));}}
   async function submit(){setSaving(true);try{const value=await invoke<Config>('save_config',{config:draft});await saved(value);close();}catch(e){error(String(e));}finally{setSaving(false);}}
-  return <><Dialog closeLabel={tr("Cancel")} open title={tr("App settings")} className="app-dialog dialog-controls" closable={!saving && !clearing} onOpenChange={open=>{if(!open&&!saving&&!clearing)close();}} footer={<><Button variant="secondary" className="secondary" disabled={saving||clearing} onClick={close}>{tr("Cancel")}</Button><Button variant="primary" className="primary compact" onClick={submit} disabled={busy||saving||clearing}>{saving?tr("Saving…"):tr("Save")}</Button></>}><div className="dialog-body"><div className="field"><label htmlFor="display-language">{tr("Display language")}</label><Select<Config['locale']> id="display-language" menuClassName="dialog-controls" className="w-full min-w-0" value={draft.locale} onChange={locale=>setDraft({...draft,locale})} options={[{value:"en",label:"English"},{value:"zh-CN",label:translate("zh-CN", "Simplified Chinese")}]}/></div><h3>{tr("System runtimes")}</h3>{([['nodePath','Node.js',found.node],['uvPath','uv',found.uv]] as const).map(([key,label,detected])=><div className="field" key={key}><label htmlFor={key}>{label}</label><div className="input-group"><Input id={key} placeholder={detected || tr("Not detected")} value={draft[key]} readOnly/>{draft[key]&&<Button variant="secondary" shape="square" aria-label={tr("Auto-detect")} onClick={()=>setDraft({...draft,[key]:''})}><ArrowClockwiseIcon size={16}/></Button>}<Button variant="secondary" shape="square" title={tr("Choose {name}", { name: label })} onClick={()=>choose(key)}><FolderIcon size={20}/></Button></div></div>)}<Button type="button" variant="secondary" onClick={()=>invoke<Detection>('detect_runtimes').then(setFound).catch(e=>error(String(e)))}><ArrowClockwiseIcon size={17}/>{tr("Detect again")}</Button><div className="section-divider"/><h3>{tr("Application data directory")}</h3><div className="input-group"><Input aria-label={tr("Application data directory")} value={draft.dataDir} readOnly/><Button variant="secondary" shape="square" title={tr("Choose data directory")} onClick={()=>choose('dataDir')}><FolderIcon size={20}/></Button></div><div className="section-divider"/><h3>{tr("Run logs")}</h3>
+  return <><Dialog closeLabel={tr("Cancel")} open title={tr("App settings")} className="app-dialog dialog-controls" closable={!saving && !clearing} onOpenChange={open=>{if(!open&&!saving&&!clearing)close();}} footer={<><Button variant="secondary" className="secondary" disabled={saving||clearing} onClick={close}>{tr("Cancel")}</Button><Button variant="primary" className="primary compact" onClick={submit} disabled={busy||saving||clearing}>{saving?tr("Saving…"):tr("Save")}</Button></>}><div className="dialog-body"><div className="field"><label htmlFor="display-language">{tr("Display language")}</label><Select<Config['locale']> id="display-language" menuClassName="dialog-controls" className="w-full min-w-0" value={draft.locale} onChange={locale=>setDraft({...draft,locale})} options={[{value:"en",label:"English"},{value:"zh-CN",label:translate("zh-CN", "Simplified Chinese")}]}/></div><h3>{tr("System runtimes")}</h3>
+      {([['nodePath','Node.js',found.node],['uvPath','uv',found.uv]] as const).map(([key,label,detected]) => (
+        <div className="field" key={key}>
+          <label htmlFor={key}>{label}</label>
+          <PathDropZone className="input-group" kind="file" disabled={saving || clearing} onPaths={([path]) => updatePath(key, path)} onError={error}>
+            <Input id={key} placeholder={detected || tr("Not detected")} value={draft[key]} readOnly disabled={saving || clearing}/>
+            {draft[key] && <Button variant="secondary" shape="square" disabled={saving || clearing} aria-label={tr("Auto-detect")} onClick={() => updatePath(key, '')}><ArrowClockwiseIcon size={16}/></Button>}
+            <Button variant="secondary" shape="square" disabled={saving || clearing} title={tr("Choose {name}", { name: label })} onClick={() => choose(key)}><FolderIcon size={20}/></Button>
+          </PathDropZone>
+        </div>
+      ))}
+      <Button type="button" variant="secondary" onClick={()=>invoke<Detection>('detect_runtimes').then(setFound).catch(e=>error(String(e)))}><ArrowClockwiseIcon size={17}/>{tr("Detect again")}</Button>
+      <div className="section-divider"/><h3>{tr("Application data directory")}</h3>
+      <div className="input-group">
+        <Input aria-label={tr("Application data directory")} value={draft.dataDir} readOnly disabled={saving || clearing}/>
+        <Button variant="secondary" shape="square" disabled={saving || clearing} title={tr("Choose data directory")} onClick={() => choose('dataDir')}><FolderIcon size={20}/></Button>
+      </div>
+      <div className="section-divider"/><h3>{tr("Run logs")}</h3>
       <div className="mb-3"><Checkbox label={tr("Show output timestamps")} value={draft.showOutputTimestamps ?? false}
         onChange={showOutputTimestamps => setDraft(current => ({...current, showOutputTimestamps}))}/></div>
       <Button type="button" variant="secondary" className="secondary" disabled={busy||clearing} onClick={clearLogs}>{clearing?tr("Clearing…"):tr("Clear run logs")}</Button>{logMessage&&<p className="hint">{logMessage}</p>}</div></Dialog>{confirmationDialog}</>;

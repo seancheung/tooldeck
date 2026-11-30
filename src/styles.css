@@ -71,6 +71,7 @@ h3 { font-size: 13px; font-weight: 600; }
 .input-group { display: flex; gap: 6px; min-width: 0; }
 .input-group > div { flex: 1; min-width: 0; }
 .input-group > button { flex-shrink: 0; }
+.field[data-path-drop][data-drop-active] .input-group, .input-group[data-path-drop][data-drop-active] { outline: 2px dashed var(--accent); outline-offset: -2px; border-radius: 6px; }
 .hint, .action-description { margin: 7px 0 0; font-size: 11px; color: var(--color-content-300); line-height: 1.75; overflow-wrap: anywhere; white-space: pre-wrap; }
 .error-text { color: var(--danger); font-size: 12px; margin-top: 6px; }
 .warning-text { color: var(--color-warning); }

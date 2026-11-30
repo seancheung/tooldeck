@@ -169,7 +169,7 @@ quality:
   schema: { type: integer, minimum: 0, maximum: 51 }
 ~~~
 
-- File or directory pickers return absolute paths. Use `mode: save` for a destination and `mode: open` for inputs. Multiple selection requires a file picker in open mode and an array of strings. Filter extensions omit the leading dot. Use `path.kind` and `mustExist` to validate the selected paths. The script decides whether to create or overwrite outputs.
+- File and directory pickers return absolute paths. Use `mode: open` for inputs that accept drag and drop. Use `mode: save` for a file or directory the tool writes to, including an existing directory that also supplies input. Users select these destinations with the browse button. Multiple selection requires a file picker in open mode and an array of strings. Filter extensions omit the leading dot. Use `path.kind` and `mustExist` to validate the selected paths. The script decides whether to create or overwrite outputs.
 - A select submits the original enum value. Option labels affect display only. An action parameter's `availableWhen` reads other parameters from the same action. Hidden parameters are optional; supplied values still undergo validation and can reach the script.
 - Compare with `eq`, `not`, `gt`, `gte`, `lt` or `lte`. Use `{op: 'null', key: x}` for missing or null, `notNull` for the inverse, and `empty` for missing, null or the empty string. Combine conditions using `{op: and, cond: [...]}` or `or`; nesting is supported.
 
