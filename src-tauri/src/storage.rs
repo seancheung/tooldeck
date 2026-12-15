@@ -2,7 +2,7 @@ use crate::model::*;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{cmp::Ordering, fs, io, path::{Path, PathBuf}};
 
 pub fn tool_dir(config: &Config, id: &str) -> Result<PathBuf> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') { return Err("Invalid tool ID".into()); }
@@ -114,6 +114,10 @@ mod dependency_tests {
         assert_ne!(compare(&lock), compare(&newer));
     }
 }
+#[derive(Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionChange { Upgrade, Reinstall, Downgrade }
+
 #[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportResult {
@@ -121,6 +125,7 @@ pub struct ImportResult {
     pub name: String,
     pub version: String,
     pub previous_version: Option<String>,
+    pub version_change: Option<VersionChange>,
     pub needs_confirmation: bool,
     pub manifest: Manifest,
     pub manifest_hash: String,
@@ -149,24 +154,28 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
         let manifest = read_manifest_for(&source, &config.locale)?;
         let manifest_hash = format!("{:x}", Sha256::digest(fs::read(source.join("manifest.yaml")).map_err(error)?));
         let dest = tool_dir(config, &manifest.id)?;
-        let incoming: node_semver::Version = manifest.version.parse().map_err(error)?;
-        let mut preserve_dependencies = false;
-        let previous_version = if dest.exists() {
+        let (previous_version, version_change, preserve_dependencies) = if dest.exists() {
             let current = read_manifest(&dest)?;
+            let incoming: node_semver::Version = manifest.version.parse().map_err(error)?;
             let current_version: node_semver::Version = current.version.parse().map_err(error)?;
-            if incoming <= current_version {
-                return Err(format!("Cannot import v{1} over v{0}. Choose a higher version.", current.version, manifest.version));
-            }
-            preserve_dependencies = unchanged_dependencies(&dest, &source, &current, &manifest)?;
-            Some(current.version)
-        } else { None };
+            let change = match incoming.cmp(&current_version) {
+                Ordering::Greater => VersionChange::Upgrade,
+                Ordering::Equal if config.allow_overwrite_install => VersionChange::Reinstall,
+                Ordering::Less if config.allow_overwrite_install => VersionChange::Downgrade,
+                _ => return Err(format!("Cannot import v{1} over v{0}. Choose a higher version or enable “Allow reinstalls and downgrades” in App settings.", current.version, manifest.version)),
+            };
+            let preserve = unchanged_dependencies(&dest, &source, &current, &manifest)?;
+            (Some(current.version), Some(change), preserve)
+        } else { (None, None, false) };
 
         if let Some(confirmed) = confirmation {
-            if confirmed.manifest_hash != manifest_hash || confirmed.id != manifest.id || confirmed.version != manifest.version || confirmed.previous_version != previous_version || serde_json::to_value(&confirmed.manifest).map_err(error)? != serde_json::to_value(&manifest).map_err(error)? {
+            if confirmed.manifest_hash != manifest_hash || confirmed.id != manifest.id || confirmed.version != manifest.version
+                || confirmed.previous_version != previous_version || confirmed.version_change != version_change
+                || serde_json::to_value(&confirmed.manifest).map_err(error)? != serde_json::to_value(&manifest).map_err(error)? {
                 return Err("Tool details or version changed. Import and confirm again.".into());
             }
         } else {
-            return Ok(ImportResult { id: manifest.id.clone(), name: manifest.name.clone(), version: manifest.version.clone(), previous_version, needs_confirmation: true, manifest, manifest_hash });
+            return Ok(ImportResult { id: manifest.id.clone(), name: manifest.name.clone(), version: manifest.version.clone(), previous_version, version_change, needs_confirmation: true, manifest, manifest_hash });
         }
 
         // Prepare the complete replacement before touching the existing tool.
@@ -216,7 +225,7 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
         if let Err(e) = replacement {
             for name in moved.iter().rev() {
                 if let Err(restore_error) = fs::rename(prepared.join(name), backup.join(name)) {
-                    return Err(format!("Upgrade failed: {e}. Dependency restore failed: {restore_error}. Backup: {0}", stage.display()));
+                    return Err(format!("Import failed: {e}. Dependency restore failed: {restore_error}. Backup: {0}", stage.display()));
                 }
             }
             if backup.exists() {
@@ -224,12 +233,12 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
                     // Keep the backup if restoration fails; do not remove it with the staging folder.
                     let recovery = Path::new(&config.data_dir).join(format!("recovery-{}", uuid::Uuid::new_v4()));
                     let recovered = fs::rename(&backup, &recovery);
-                    return Err(format!("Upgrade failed: {e}. Restore failed: {restore_error}. Backup: {} ({recovered:?})", recovery.display()));
+                    return Err(format!("Import failed: {e}. Restore failed: {restore_error}. Backup: {} ({recovered:?})", recovery.display()));
                 }
             }
             return Err(error(e));
         }
-        Ok(ImportResult { id: manifest.id.clone(), name: manifest.name.clone(), version: manifest.version.clone(), previous_version, needs_confirmation: false, manifest, manifest_hash })
+        Ok(ImportResult { id: manifest.id.clone(), name: manifest.name.clone(), version: manifest.version.clone(), previous_version, version_change, needs_confirmation: false, manifest, manifest_hash })
     })();
     if outcome.is_ok() || !stage.join(".previous-tool").exists() {
         let _ = fs::remove_dir_all(stage);

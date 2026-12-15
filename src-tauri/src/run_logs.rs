@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn persists_and_clears_only_host_logs() {
         let root = std::env::temp_dir().join(format!("tooldeck-logs-test-{}", uuid::Uuid::new_v4()));
-        let config = Config { show_output_timestamps: true, locale: "en".into(), data_dir: root.to_string_lossy().into(), node_path: String::new(), uv_path: String::new() };
+        let config = Config { show_output_timestamps: true, allow_overwrite_install: false, locale: "en".into(), data_dir: root.to_string_lossy().into(), node_path: String::new(), uv_path: String::new() };
         let log = RunLog::new(&config).unwrap();
         log.record("run", "log", &json!({"outputLineId":"stream:0","closed":false,"message":"10%"}));
         log.record("run", "log", &json!({"message":"ordinary log"}));

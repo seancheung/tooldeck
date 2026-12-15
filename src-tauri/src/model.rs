@@ -11,6 +11,7 @@ pub fn error(e: impl std::fmt::Display) -> String { e.to_string() }
 pub struct Config {
     pub data_dir: String,
     #[serde(default)] pub show_output_timestamps: bool,
+    #[serde(default)] pub allow_overwrite_install: bool,
     #[serde(default = "crate::locale::system_locale")] pub locale: String,
     #[serde(default)] pub node_path: String,
     #[serde(default)] pub uv_path: String,

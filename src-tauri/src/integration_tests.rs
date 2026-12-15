@@ -6,7 +6,7 @@ use std::{fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{Atom
 fn fixture(name: &str) -> (Config, String) {
     let root = std::env::temp_dir().join(format!("tooldeck-integration-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
-    let config = Config { show_output_timestamps: true, locale: "en".into(), data_dir: root.to_string_lossy().into(), node_path: which::which("node").unwrap().to_string_lossy().into(), uv_path: std::env::var("TOOLDECK_TEST_UV").unwrap_or_default() };
+    let config = Config { show_output_timestamps: true, allow_overwrite_install: false, locale: "en".into(), data_dir: root.to_string_lossy().into(), node_path: which::which("node").unwrap().to_string_lossy().into(), uv_path: std::env::var("TOOLDECK_TEST_UV").unwrap_or_default() };
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples").join(name);
     let archive = root.join("tool.zip");
     let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
@@ -20,6 +20,7 @@ fn fixture(name: &str) -> (Config, String) {
     zip.finish().unwrap();
     let preview = storage::import_zip(&config, archive.to_str().unwrap()).unwrap();
     assert!(preview.needs_confirmation);
+    assert_eq!(preview.version_change, None);
     assert!(!storage::tool_dir(&config, &preview.id).unwrap().exists());
     let id = storage::import_zip_confirmed(&config, archive.to_str().unwrap(), Some(&preview)).unwrap().id;
     assert!(storage::import_zip(&config, archive.to_str().unwrap()).is_err());
@@ -218,6 +219,7 @@ fn import_preview_and_upgrade_confirmation() {
     let path = archive.to_str().unwrap();
     let mut preview = storage::import_zip(&config, path).unwrap();
     assert!(preview.needs_confirmation);
+    assert_eq!(preview.version_change, Some(storage::VersionChange::Upgrade));
     assert_eq!(preview.previous_version.as_deref(), Some(current.version.as_str()));
     assert_eq!(preview.manifest.version, "99.0.0");
     assert_eq!(fs::read_to_string(dir.join("manifest.yaml")).unwrap(), original);
@@ -231,6 +233,54 @@ fn import_preview_and_upgrade_confirmation() {
     assert_eq!(read_manifest(&dir).unwrap().version, "99.0.0");
     assert!(storage::is_installed(&dir, &result.manifest));
     assert!(dir.join("node_modules/retained").is_file());
+    fs::remove_dir_all(&config.data_dir).unwrap();
+}
+
+#[test]
+fn overwrite_install_requires_opt_in_at_preview_and_confirmation() {
+    let (config, id) = fixture("node-example");
+    let mut saved = serde_json::to_value(&config).unwrap();
+    saved["allowOverwriteInstall"] = json!(true);
+    let enabled: Config = serde_json::from_value(saved).unwrap();
+    let archive = Path::new(&config.data_dir).join("tool.zip");
+    let path = archive.to_str().unwrap();
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let mut current = read_manifest(&dir).unwrap();
+    let incoming = current.version.clone();
+    let script = dir.join("preview.mjs");
+    let original = fs::read(&script).unwrap();
+    write_json(&dir.join(".tooldeck/settings.json"), &json!({"prefix":"Saved"})).unwrap();
+    fs::create_dir_all(dir.join("node_modules")).unwrap();
+    fs::write(dir.join("node_modules/retained"), "installed").unwrap();
+
+    for (installed, change) in [
+        (incoming.as_str(), storage::VersionChange::Reinstall),
+        ("99.0.0", storage::VersionChange::Downgrade),
+    ] {
+        current.version = installed.into();
+        fs::write(dir.join("manifest.yaml"), serde_yaml::to_string(&current).unwrap()).unwrap();
+        write_json(&dir.join(".tooldeck/installed.json"), &json!({"version":installed})).unwrap();
+        fs::write(&script, "local edit").unwrap();
+        assert!(storage::import_zip(&config, path).is_err());
+        let preview = storage::import_zip(&enabled, path).unwrap();
+        assert!(preview.needs_confirmation);
+        assert_eq!(preview.previous_version.as_deref(), Some(installed));
+        assert_eq!(preview.version_change, Some(change));
+        assert_eq!(preview.version, incoming);
+
+        // Turning the setting off after preview must keep the installed files intact.
+        assert!(storage::import_zip_confirmed(&config, path, Some(&preview)).is_err());
+        assert_eq!(read_manifest(&dir).unwrap().version, installed);
+        assert_eq!(fs::read_to_string(&script).unwrap(), "local edit");
+        let result = storage::import_zip_confirmed(&enabled, path, Some(&preview)).unwrap();
+        assert!(!result.needs_confirmation);
+        assert_eq!(result.version_change, preview.version_change);
+        assert_eq!(read_manifest(&dir).unwrap().version, incoming);
+        assert_eq!(fs::read(&script).unwrap(), original);
+        assert_eq!(read_json(&dir.join(".tooldeck/settings.json"))["prefix"], "Saved");
+        assert!(storage::is_installed(&dir, &result.manifest));
+        assert!(dir.join("node_modules/retained").is_file());
+    }
     fs::remove_dir_all(&config.data_dir).unwrap();
 }
 
@@ -301,4 +351,5 @@ fn saved_locale_drives_catalog_and_document_variants() {
     }
     let old: Config = serde_json::from_value(json!({"dataDir":"example"})).unwrap();
     assert_eq!(old.locale, crate::locale::system_locale());
+    assert!(!old.allow_overwrite_install);
 }

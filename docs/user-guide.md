@@ -19,11 +19,13 @@ Open **App settings** from the sidebar. The initial display language follows the
 
 Leave the Node.js and uv paths blank for automatic detection. If detection fails, select the executable or use **Detect again** after installing it. For Python tools, also check that a local interpreter satisfies the version range in **Information**. Bash and PowerShell must be available on the system path (`bash` or `pwsh`).
 
-## Upgrade, uninstall or delete
+**Allow reinstalls and downgrades** is off by default. When a ZIP has the same tool ID as an existing tool, ToolDeck normally accepts only a newer version. To import the same version or an older one, enable **Allow reinstalls and downgrades** in **App settings** and save. Import the ZIP and review both versions before confirming.
+
+## Import, uninstall or delete
 
 | Operation | Effect |
 | --- | --- |
-| Import a higher version with the same ID | Review and confirm the upgrade. Settings and persistent data are retained. Changes to the runtime or dependencies can require installation again. The same or a lower version is rejected. |
+| Upgrade, reinstall or downgrade a tool package | After confirmation, ToolDeck replaces the tool files and keeps settings and persistent data. Changes to the runtime or dependencies may require reinstalling the environment. |
 | Uninstall | Removes the installed environment. Scripts, settings and persistent data remain available for a later installation. |
 | Delete | Removes the tool, its scripts and environment. Tool settings are retained by default and restored on a later import. Select **Tool settings** to delete them. Optionally select **Run data** (sessions, history and caches) and **Run logs for this tool** to delete them too. Unchecked items are retained; files saved to user-selected locations are unaffected. |
 

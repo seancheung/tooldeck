@@ -85,13 +85,34 @@ test('nested conditions show required fields using current values and defaults',
   assert.equal(visible({ mode: 'basic', count: 2 }), false);
 });
 
+test('import confirmation names the version change and shows the installed and incoming versions', () => {
+  const { ImportDialog } = loadComponent('src/ImportDialog.tsx', {
+    './i18n': i18n,
+    './components/ui/dialog': ({ title, children, footer }) => React.createElement('div', null, title, children, footer),
+  });
+  const manifest = { id: 'test.tool', name: 'Example', version: '2.0.0', runtime: { kind: 'nodejs' }, actions: {} };
+  for (const [previousVersion, versionChange, en, zh] of [
+    [null, null, 'Import', '确认导入'],
+    ['1.0.0', 'upgrade', 'Upgrade', '确认升级'],
+    ['2.0.0', 'reinstall', 'Reinstall', '确认重新安装'],
+    ['3.0.0', 'downgrade', 'Downgrade', '确认降级'],
+  ]) {
+    const details = { manifest, previousVersion, versionChange };
+    for (const [locale, label] of [['en', en], ['zh-CN', zh]]) {
+      const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, { value: locale },
+        React.createElement(ImportDialog, { details, busy: false })));
+      assert.ok(html.includes('>' + label + '</button>'));
+      assert.ok(html.includes(previousVersion ? 'v' + previousVersion + ' → v2.0.0' : '<dd>v2.0.0</dd>'));
+    }
+  }
+});
+
 test('native diagnostics preserve argument order and literal argument text', () => {
   const catalog = JSON.parse(fs.readFileSync('src/locales/native.zh-CN.json', 'utf8'));
   const { nativeMessage } = loadComponent('src/nativeMessages.ts', { './locales/native.zh-CN.json': catalog });
-  const english = 'Cannot import v1.0 over v2.0. Choose a higher version.';
-  const template = catalog['Cannot import v{1} over v{0}. Choose a higher version.'];
+  const english = 'Cannot import v1.0 over v2.0. Choose a higher version or enable “Allow reinstalls and downgrades” in App settings.';
   assert.equal(nativeMessage('en', english), english);
-  assert.equal(nativeMessage('zh-CN', english), template.replace('{0}', '2.0').replace('{1}', '1.0'));
+  assert.equal(nativeMessage('zh-CN', english), '当前版本为 v2.0，无法导入 v1.0。请选择更高版本，或在应用设置中开启“允许覆盖安装”。');
   assert.equal(nativeMessage('zh-CN', 'Entry Cancelled: details'),
     catalog['Entry {0}: {1}'].replace('{0}', 'Cancelled').replace('{1}', 'details'));
 });

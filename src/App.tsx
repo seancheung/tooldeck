@@ -49,6 +49,7 @@ function ToolStatus({run}: {run?: Run}) {
 export default function App() {
   const { confirm, confirmationDialog } = useConfirmation();
   const [tools, setTools] = useState<Tool[]>([]);
+  const [iconRevisions, setIconRevisions] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState('');
   const [tab, setTab] = useState<'actions'|'settings'|'dependencies'|'docs'>('actions');
   const [expanded, setExpanded] = useState({ all: true, favorites: true });
@@ -190,6 +191,10 @@ export default function App() {
     try {
       const result = await invoke<ImportResult>('import_tool', { path: pendingImport.path, confirmation: pendingImport.details });
       const imported = await invoke<Tool[]>('list_tools');
+      // Reinstalling can change the icon bytes without changing its path or version.
+      if (result.versionChange === 'reinstall') {
+        setIconRevisions(current => ({...current, [result.id]: (current[result.id] ?? 0) + 1}));
+      }
       const updated = imported.find(t => t.manifest.id === result.id);
       const previous = tools.find(t => t.manifest.id === result.id);
       if (previous) { hooks.forget(previous); sessions.current.forget(previous); }
@@ -267,7 +272,7 @@ export default function App() {
         const items = visible.filter(t => group === 'all' || favorites.includes(t.manifest.id));
         const count = tools.filter(t => group === 'all' || favorites.includes(t.manifest.id)).length;
         return <Collapsible className="library-group" contentClassName="px-0" key={group} title={`${label} (${count})`} value={expanded[group]} onChange={open => setExpanded(current => ({...current,[group]:open}))}>
-          <div className="tool-list">{items.map(t=><Button key={t.manifest.id} className={`tool-row ${t.compatible ? '' : 'incompatible'} ${selected===t.manifest.id?'selected':''}`} onClick={()=>setSelected(t.manifest.id)}><ToolIcon tool={t}/><span className="tool-name" title={t.manifest.name}>{t.manifest.name}</span><ToolStatus run={toolRuns[t.manifest.id]}/><span className="runtime-icon" title={runtimeLabel[t.manifest.runtime.kind]}><img src={`/runtime-icons/${t.manifest.runtime.kind === 'nodejs' ? 'nodejs' : t.manifest.runtime.kind}.svg`} alt={runtimeLabel[t.manifest.runtime.kind]} /></span></Button>)}{!items.length&&!loading&&<p className="list-empty">{group==='favorites'?tr("No favorites"):search?tr("No matching tools"):tr("No tools")}</p>}</div>
+          <div className="tool-list">{items.map(t=><Button key={t.manifest.id} className={`tool-row ${t.compatible ? '' : 'incompatible'} ${selected===t.manifest.id?'selected':''}`} onClick={()=>setSelected(t.manifest.id)}><ToolIcon key={iconRevisions[t.manifest.id]} tool={t}/><span className="tool-name" title={t.manifest.name}>{t.manifest.name}</span><ToolStatus run={toolRuns[t.manifest.id]}/><span className="runtime-icon" title={runtimeLabel[t.manifest.runtime.kind]}><img src={`/runtime-icons/${t.manifest.runtime.kind === 'nodejs' ? 'nodejs' : t.manifest.runtime.kind}.svg`} alt={runtimeLabel[t.manifest.runtime.kind]} /></span></Button>)}{!items.length&&!loading&&<p className="list-empty">{group==='favorites'?tr("No favorites"):search?tr("No matching tools"):tr("No tools")}</p>}</div>
         </Collapsible>;
       })}</div>
       <div className="sidebar-footer"><Button title={tr("Import tool")} aria-label={tr("Import tool")} onClick={importZip} disabled={importing || !!pendingImport}>{importing?<CircleNotchIcon className="spin" size={22}/>:<PlusIcon size={22}/>}<span>{tr("Import tool")}</span></Button><Button title={tr("App settings")} aria-label={tr("App settings")} onClick={()=>setSettingsOpen(true)}><GearSixIcon size={22}/><span>{tr("App settings")}</span></Button></div>
@@ -275,7 +280,7 @@ export default function App() {
     {deleteTarget && <DeleteToolDialog tool={deleteTarget} busy={deleting} close={()=>setDeleteTarget(undefined)} submit={deleteTool}/>}
     {pendingImport && <ImportDialog details={pendingImport.details} busy={importing} close={cancelImport} submit={confirmImport}/>}<main className="main">
       {!tool?<div className="empty-library"><CubeIcon size={64} weight="duotone"/><h1>{loading?tr("Loading…"):tr("No tools")}</h1><Button variant="primary" className="primary" onClick={importZip}><PlusIcon size={20}/>{tr("Import tool")}</Button></div>:<>
-        <header className="tool-header"><div className="tool-heading"><ToolIcon tool={tool} size={42}/><div className="tool-title-content"><h1>{tool.manifest.name}</h1>{tool.manifest.description&&<p className="tool-description">{tool.manifest.description}</p>}<div className="tool-metadata"><span className="text-xs text-content-300">v{tool.manifest.version}</span><Badge variant="secondary">{runtimeLabel[tool.manifest.runtime.kind]}</Badge>{needsInstall&&<Badge variant={tool.installed?"success":"warning"}>{tool.installed?tr("Installed"):tr("Not installed")}</Badge>}{!tool.compatible&&<Badge variant="warning">{tr("Unsupported platform")}</Badge>}</div></div></div><div className="header-actions"><Button className={`icon-button ${favorites.includes(selected)?'favorited':''}`} aria-label={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} title={tr("Add to favorites")} onClick={()=>setFavorites(f=>f.includes(selected)?f.filter(id=>id!==selected):[...f,selected])}><StarIcon weight={favorites.includes(selected)?'fill':'regular'} size={21}/></Button><Button variant="secondary" className="secondary" disabled={busy||!tool.compatible||!needsInstall||tool.installed} onClick={()=>execute('install')}><DownloadSimpleIcon size={17}/>{tr("Install")}</Button>
+        <header className="tool-header"><div className="tool-heading"><ToolIcon key={iconRevisions[tool.manifest.id]} tool={tool} size={42}/><div className="tool-title-content"><h1>{tool.manifest.name}</h1>{tool.manifest.description&&<p className="tool-description">{tool.manifest.description}</p>}<div className="tool-metadata"><span className="text-xs text-content-300">v{tool.manifest.version}</span><Badge variant="secondary">{runtimeLabel[tool.manifest.runtime.kind]}</Badge>{needsInstall&&<Badge variant={tool.installed?"success":"warning"}>{tool.installed?tr("Installed"):tr("Not installed")}</Badge>}{!tool.compatible&&<Badge variant="warning">{tr("Unsupported platform")}</Badge>}</div></div></div><div className="header-actions"><Button className={`icon-button ${favorites.includes(selected)?'favorited':''}`} aria-label={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} title={tr("Add to favorites")} onClick={()=>setFavorites(f=>f.includes(selected)?f.filter(id=>id!==selected):[...f,selected])}><StarIcon weight={favorites.includes(selected)?'fill':'regular'} size={21}/></Button><Button variant="secondary" className="secondary" disabled={busy||!tool.compatible||!needsInstall||tool.installed} onClick={()=>execute('install')}><DownloadSimpleIcon size={17}/>{tr("Install")}</Button>
           <Dropdown key={selected} align="end" items={[
             { key: 'uninstall', label: tr("Uninstall"), icon: <MinusCircleIcon/>, disabled: busy || !needsInstall || !tool.installed, onSelect: () => execute('uninstall') },
             { type: 'separator' },
@@ -299,7 +304,7 @@ export default function App() {
 function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Config;detection:Detection;busy:boolean;close:()=>void;error:(s:string)=>void;saved:(c:Config)=>Promise<void>}){
   const { confirm, confirmationDialog } = useConfirmation();
   const tr = useTranslator();
-  const [draft,setDraft]=useState<Config>(config||{dataDir:'',nodePath:'',uvPath:'',locale:'en',showOutputTimestamps:false}); const [found,setFound]=useState(detection); const [saving,setSaving]=useState(false);
+  const [draft,setDraft]=useState<Config>(config||{dataDir:'',nodePath:'',uvPath:'',locale:'en',showOutputTimestamps:false,allowOverwriteInstall:false}); const [found,setFound]=useState(detection); const [saving,setSaving]=useState(false);
   const [clearing,setClearing]=useState(false);
   const [logMessage,setLogMessage]=useState('');
   async function clearLogs(){
@@ -330,6 +335,11 @@ function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Confi
         <Input aria-label={tr("Application data directory")} value={draft.dataDir} readOnly disabled={saving || clearing}/>
         <Button variant="secondary" shape="square" disabled={saving || clearing} title={tr("Choose data directory")} onClick={() => choose('dataDir')}><FolderIcon size={20}/></Button>
       </div>
+      <div className="section-divider"/><h3>{tr("Tool package imports")}</h3>
+      <Checkbox label={tr("Allow reinstalls and downgrades")} value={draft.allowOverwriteInstall ?? false}
+        disabled={saving || clearing} aria-describedby="overwrite-install-hint"
+        onChange={allowOverwriteInstall => setDraft(current => ({...current, allowOverwriteInstall}))}/>
+      <p className="hint" id="overwrite-install-hint">{tr("When importing a ZIP package, you can install the same or an earlier version of an existing tool.")}</p>
       <div className="section-divider"/><h3>{tr("Run logs")}</h3>
       <div className="mb-3"><Checkbox label={tr("Show output timestamps")} value={draft.showOutputTimestamps ?? false}
         onChange={showOutputTimestamps => setDraft(current => ({...current, showOutputTimestamps}))}/></div>
