@@ -1,4 +1,3 @@
-import InputPassword from './components/ui/input-password';
 import InputNumber from './components/ui/input-number';
 import Tooltip from './components/ui/tooltip';
 import Checkbox from './components/ui/checkbox';
@@ -59,10 +58,9 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
   const component = field.ui?.component || (schema.enum ? 'select' : schema.type === 'boolean' ? 'checkbox' : ['number', 'integer'].includes(schema.type) ? 'number' : ['array', 'object'].includes(schema.type) ? 'json' : 'text');
   const pathPicker = component === 'file' || component === 'directory';
   const multiple = component === 'file' && field.ui?.multiple === true;
-  const mode = field.ui?.mode;
+  const mode = field.ui?.mode ?? 'open';
   const saveFile = component === 'file' && !multiple && mode === 'save';
-  // Some older manifests identify destinations only by allowing paths that do not exist yet.
-  const acceptsDrop = pathPicker && (mode === undefined ? field.path?.mustExist !== false : mode === 'open');
+  const acceptsDrop = pathPicker && mode === 'open';
   const filters = component === 'file' ? field.ui?.filters : undefined;
   const label = field.ui?.label || name;
   const id = `field-${name}`;
@@ -101,11 +99,43 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
     minLength: schema.minLength, maxLength: schema.maxLength, value: value === undefined ? '' : String(value),
     disabled, readOnly: pathPicker, autoComplete: 'off', onBlur: () => commitValue(value),
   };
+  function renderSelect() {
+    const multi = field.ui?.multiple;
+    const choices: Json[] = (multi ? schema.items?.enum : schema.enum) ?? [];
+    const options = choices.map((option, index) => ({
+      value: String(index),
+      label: field.ui?.options?.find(item => equal(item.value, option))?.label ?? String(option),
+    }));
+    const hasDefault = multi ? Array.isArray(schema.default) && schema.default.length > 0
+      : choices.some(option => equal(option, schema.default));
+    const current = value === undefined ? schema.default : value;
+    const selected = multi ? (Array.isArray(current) ? current : []) : current === undefined ? [] : [current];
+    const indices = selected.map(item => choices.findIndex(option => equal(option, item))).filter(i => i >= 0).map(String);
+    return <FormSelect id={id} aria-describedby={descriptionId} multiple={multi} required={field.required || hasDefault}
+      disabled={disabled} options={options} placeholder={field.ui?.placeholder || tr("Select…")}
+      value={indices} onChange={next => {
+        const items = next.map(index => choices[Number(index)]);
+        choose(multi ? items : items[0]);
+      }}/>;
+  }
+  function editTextarea(input: HTMLTextAreaElement) {
+    const text = input.value;
+    setRaw(text);
+    try {
+      set(schema.type === 'string' ? text : text.trim() ? JSON.parse(text) : undefined);
+      setError('');
+      input.setCustomValidity('');
+    } catch {
+      const message = tr("Enter valid JSON");
+      setError(message);
+      input.setCustomValidity(message);
+    }
+  }
   const fieldLabel = <>{label}{field.required && <span className="required"> *</span>}</>;
   const contents = <>
     {component !== 'checkbox' && <label htmlFor={id}>{fieldLabel}</label>}
     {component === 'checkbox' ? <Checkbox id={id} aria-describedby={descriptionId} value={value === true} disabled={disabled} onChange={choose} label={fieldLabel}/>
-      : component === 'select' ? <FormSelect id={id} aria-describedby={descriptionId} required={field.required} disabled={disabled} value={value === undefined ? '' : String((schema.enum || []).findIndex((option: Json) => equal(option, value)))} onChange={index => choose(index === '' ? undefined : schema.enum?.[Number(index)])} placeholder={field.ui?.placeholder || tr("Select…")} options={(schema.enum || []).map((option: Json, index: number) => ({value:String(index),label:field.ui?.options?.find(item => equal(item.value, option))?.label ?? String(option)}))}/>
+      : component === 'select' ? renderSelect()
       : multiple ? <div className="file-selection">
           <div className="input-group w-full">
             <Input id={id} aria-describedby={descriptionId} readOnly disabled={disabled}
@@ -124,9 +154,17 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
           min={schema.minimum} max={schema.maximum} disabled={disabled}
           clearable onClear={() => choose(undefined)} onChange={choose}
         />
-      : ['textarea', 'json', 'tags'].includes(component) || schema.type === 'object' || schema.type === 'array' ? <Textarea error={!!error} aria-invalid={!!error} onBlur={e => { if (e.target.validity.valid) commitValue(value); }} id={id} aria-describedby={descriptionId} placeholder={field.ui?.placeholder} disabled={disabled} rows={4} value={raw ?? (typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value, null, 2))} onChange={e => { const text = e.target.value; setRaw(text); if (schema.type === 'string') set(text); else { try { set(JSON.parse(text)); setError(''); e.target.setCustomValidity(''); } catch { setError(tr("Enter valid JSON")); e.target.setCustomValidity(tr("Enter valid JSON")); } } }} />
-      : <div className="input-group">{field.secret ? <InputPassword {...textProps} visibilityLabel={tr("Show or hide")} onChange={set}/>
-          : <Input {...textProps} onChange={e => set(e.target.value)}/>}{pathPicker && !field.required && !!value && <Button type="button" variant="secondary" shape="square" disabled={disabled} aria-label={tr("Clear")} onClick={()=>choose(undefined)}><XIcon size={16}/></Button>}{pathPicker && <Tooltip content={tr("Choose {name}", {name:label})}><Button variant="secondary" shape="square" aria-label={tr("Choose {name}", {name:label})} type="button" onClick={browse} disabled={disabled}><FolderOpenIcon size={21} /></Button></Tooltip>}</div>}
+      : ['textarea', 'json', 'tags'].includes(component) || schema.type === 'object' || schema.type === 'array' ? <Textarea
+          id={id} aria-describedby={descriptionId} error={!!error} aria-invalid={!!error} placeholder={field.ui?.placeholder}
+          disabled={disabled} required={field.required} rows={4}
+          value={raw ?? (typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value, null, 2))}
+          onChange={e => editTextarea(e.currentTarget)} onBlur={e => { if (e.target.validity.valid) commitValue(value); }}
+          onClear={() => { setRaw(''); setError(''); choose(schema.type === 'string' ? '' : undefined); }}/>
+      : <div className="input-group">
+          <Input {...textProps} secret={field.secret} onChange={set} onClear={pathPicker ? undefined : () => choose('')}/>
+          {pathPicker && !field.required && !!value && <Button type="button" variant="secondary" shape="square" disabled={disabled} aria-label={tr("Clear")} onClick={()=>choose(undefined)}><XIcon size={16}/></Button>}
+          {pathPicker && <Tooltip content={tr("Choose {name}", {name:label})}><Button variant="secondary" shape="square" aria-label={tr("Choose {name}", {name:label})} type="button" onClick={browse} disabled={disabled}><FolderOpenIcon size={21} /></Button></Tooltip>}
+        </div>}
     {description && <p id={descriptionId} className="hint">{description}</p>}
     {multiple && Array.isArray(value) && value.length > 0 && (
       <div className="file-selection mt-2">

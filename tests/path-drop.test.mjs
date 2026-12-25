@@ -158,11 +158,19 @@ test('consecutive drops append just the new paths and commit once per drop befor
 });
 
 for (const component of ['file', 'directory']) {
+  test(`a ${component} picker in save mode rejects drops even when the path must exist`, () => {
+    const { picker } = renderPicker({
+      schema: { type: 'string' }, ui: { component, mode: 'save' },
+      path: { kind: component, mustExist: true },
+    });
+    assert.ok(!picker);
+  });
+
   for (const mode of [undefined, 'open']) {
-    test(`a ${component} picker accepts a drop with ${mode ? 'explicit open mode and mustExist false' : 'default open mode'}`, async () => {
+    test(`a ${component} picker accepts drops with ${mode ? 'explicit' : 'default'} open mode even when mustExist is false`, async () => {
       const { picker, changes, commits } = renderPicker({
         schema: { type: 'string' }, ui: mode ? { component, mode } : { component },
-        path: mode ? { kind: component, mustExist: false } : undefined,
+        path: { kind: component, mustExist: false },
       }, '/old');
       assert.equal(picker.kind, component);
       const path = component === 'file' ? '/input.pdf' : '/input';
@@ -172,14 +180,6 @@ for (const component of ['file', 'directory']) {
       assert.deepEqual(commits, [{ key: 'path', values: expected }]);
     });
   }
-
-  test(`a legacy ${component} output with mustExist false omits the drop target and hint`, () => {
-    const { picker, html } = renderPicker({
-      schema: { type: 'string' }, ui: { component }, path: { kind: component, mustExist: false },
-    }, undefined);
-    assert.ok(!picker, 'Legacy output paths must not register a drop target');
-    assert.doesNotMatch(html, /<input\b[^>]*\splaceholder=/);
-  });
 }
 
 test('an output directory uses the system folder picker without a drop target or default hint', async () => {

@@ -71,7 +71,7 @@ Zip the two files with `manifest.yaml` at the archive root. Import the ZIP, inst
 | `version` | Yes | Tool release as a SemVer string, e.g. `"1.2.0"`. |
 | `description` | No | Summary shown under the tool name; accepts translated text. |
 | `icon` | No | Relative image path inside the package; otherwise the UI uses the tool initial. |
-| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.0.0`. |
+| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.1.0`. |
 | `platforms` | No | Nonempty list of OS/architecture objects. See below. |
 | `runtime` | Yes | One object with `kind`, `version` (range) and `source`. |
 | `dependencies` | No | Package manager and dependency files for the chosen runtime. |
@@ -121,7 +121,7 @@ Supported schema types are string, number, integer, boolean, array, object and n
 | `schema.items`, `minItems`, `maxItems`, `uniqueItems` | Define array elements, cardinality and uniqueness. For objects use `properties`, a `required` array of property names, and `additionalProperties`. |
 | `required` | Field-level boolean, default false. Tests presence; pair it with `minLength: 1` or `minItems: 1` when an empty value is unacceptable. Explicit null is validated against the schema. |
 | `secret` | Boolean, default false. Enables masking and a visibility toggle for a password input. |
-| `ui` | Controls presentation: `component`, `label`, `description` (label tooltip), `placeholder`, plus picker-specific `mode`, `multiple`, `filters`, or select-specific `options`. |
+| `ui` | Controls presentation: `component`, `label`, `description` (below the control), `placeholder`, plus picker-specific `mode`, `multiple`, `filters`, or select-specific `options` and `multiple`. |
 | `path` | `kind: file` or `directory` plus optional `mustExist` (default false). Existing targets must match the declared kind. Each path in an array is checked. |
 | `availableWhen` | Action parameters only. Reads values from the same action, including defaults for missing keys. |
 
@@ -133,7 +133,8 @@ Supported schema types are string, number, integer, boolean, array, object and n
 | `textarea` | Multiline string; preserves entered text and line breaks. Useful for prompts or notes. |
 | `number` | Numeric input. Use `type: integer` for whole numbers or `number` for decimals. Clearing it removes the supplied value. |
 | `checkbox` | Boolean toggle. Set `default: false` if the script needs an explicit false when untouched. |
-| `select` | Dropdown in `schema.enum` order. Optional `ui.options` entries pair an enum `value` with a display `label`; each value may appear once. The script receives the original JSON type. |
+| `select` | Shows choices in `schema.enum` order. The placeholder appears only when nothing is selected. Use `ui.options` to label each value once. The script receives the original JSON type. Clearing an optional select with no default omits the field. |
+| `select` with `multiple: true` | Requires `hostApi: "^1.1.0"`. Use `type: array` and declare choices in `schema.items.enum`. Set labels with `ui.options`. The script receives typed values in selection order. Required fields and fields with nonempty defaults keep at least one selection. Other fields can be cleared to `[]`. |
 | `tags` | For a string array, use `items: {type: string}`. Enter a JSON array such as `["draft", "review"]` in the multiline editor. |
 | `file` | Single path string, typed or chosen. `mode: open` picks an input; `save` opens a save dialog. In save mode, a filename without an extension gets the first configured filter extension. |
 | `file` with `multiple: true` | Open mode only. Picking again appends new paths, removes duplicates and preserves selection order. Each list entry can be removed individually. |
@@ -145,7 +146,7 @@ When `component` is omitted, an enum takes precedence, followed by checkbox for 
 
 ### File selection and conditional fields
 
-Under `ui`, set a label, description and placeholder as needed. Available components are `text`, `textarea`, `number`, `checkbox`, `select`, `tags`, `file`, `directory` and `password`. Here are three entries for an action's `params`:
+Under `ui`, set a label, description and placeholder as needed. Available components are `text`, `textarea`, `number`, `checkbox`, `select`, `tags`, `file`, `directory` and `password`. These examples can go directly under an action’s `params`.
 
 ~~~yaml
 sources:
@@ -163,13 +164,26 @@ mode:
     component: select
     options:
       - { value: encode, label: { en: Re-encode, zh-CN: 重新编码 } }
+formats:
+  schema:
+    type: array
+    items: { type: string, enum: [srt, ass, pgs] }
+    uniqueItems: true
+    default: []
+  ui:
+    component: select
+    multiple: true
+    options:
+      - { value: srt, label: SRT }
+      - { value: ass, label: ASS }
+      - { value: pgs, label: PGS }
 quality:
   required: true
   availableWhen: { op: eq, key: mode, value: encode }
   schema: { type: integer, minimum: 0, maximum: 51 }
 ~~~
 
-- File and directory pickers return absolute paths. Use `mode: open` for inputs that accept drag and drop. Use `mode: save` for a file or directory the tool writes to, including an existing directory that also supplies input. Users select these destinations with the browse button. Multiple selection requires a file picker in open mode and an array of strings. Filter extensions omit the leading dot. Use `path.kind` and `mustExist` to validate the selected paths. The script decides whether to create or overwrite outputs.
+- File and directory pickers return absolute paths. The default `ui.mode` is `open`, which accepts drag and drop. Use `mode: save` for a file or directory the tool writes to, including an existing directory that also supplies input. Users select these destinations with the browse button. Selecting multiple files requires a file picker in open mode and an array of strings. Filter extensions omit the leading dot. The `path.kind` and `path.mustExist` rules validate the selected paths without changing the picker mode. The script decides whether to create or overwrite outputs.
 - A select submits the original enum value. Option labels affect display only. An action parameter's `availableWhen` reads other parameters from the same action. Hidden parameters are optional; supplied values still undergo validation and can reach the script.
 - Compare with `eq`, `not`, `gt`, `gte`, `lt` or `lte`. Use `{op: 'null', key: x}` for missing or null, `notNull` for the inverse, and `empty` for missing, null or the empty string. Combine conditions using `{op: and, cond: [...]}` or `or`; nesting is supported.
 
@@ -195,7 +209,7 @@ Python and Node.js actions and hooks receive the following context. Python uses 
 
 | Category | Property | Type | Meaning |
 | --- | --- | --- | --- |
-| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.0.0`. |
+| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.1.0`. |
 | Invocation identity | [`ctx.runId`](#ctx-property-runId) | string | ID of this invocation; hooks have their own run IDs. |
 | Invocation identity | [`ctx.toolId`](#ctx-property-toolId) | string | Tool ID from the manifest. |
 | Invocation identity | [`ctx.toolVersion`](#ctx-property-toolVersion) | string | Tool version from the manifest. |
@@ -246,7 +260,7 @@ Current application language, `en` or `zh-CN`. Use it to choose script output, c
 
 ### `ctx.apiVersion`
 
-Execution protocol version, currently `1.0.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
+Execution protocol version, currently `1.1.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
 
 <a id="ctx-property-runId"></a>
 
@@ -282,7 +296,9 @@ Package root for reading bundled resources. It is also the action process’s wo
 
 ### `ctx.paths.data`
 
-Persistent tool data directory for sessions, caches and state across invocations. Read user-selected final output destinations from action parameters.
+ToolDeck creates `tools/<id>/.tooldeck/data/` before running an action or hook. Access this persistent directory through `ctx.paths.data` in Python and Node.js or `TOOLDECK_DATA_DIR` in Bash and PowerShell. Use the supplied path for sessions, caches and state across invocations. Read user-selected final output destinations from action parameters.
+
+Upgrades, reinstalls, downgrades and environment removal preserve run data. When deleting a tool, users can choose to delete its run data separately. Reimporting the same tool ID automatically makes retained data available, regardless of the settings restoration choice.
 
 <a id="ctx-property-paths-temp"></a>
 
@@ -406,6 +422,8 @@ Python and Node.js hooks can call `ctx.updateParams(patch)`. Each key names an e
 
 For a list discovered at runtime, declare `ui.component: select` and a base schema such as `{type: string}`. If you also declare `schema.enum`, the runtime options must be a subset. When the current selection is outside the replacement list, supply a new value or `unset: true` in the same patch. The host checks the selected value against the active choices again before running. For visibility driven entirely by other parameter values, prefer declarative `availableWhen`.
 
+For a multi-select, dynamic choices must match `schema.items`, as in `{type: array, items: {type: string}, default: []}`. If `schema.items.enum` is present, runtime options must be a subset. Every selected item must remain available after a change. Otherwise send a replacement `value` array or `unset: true` in the same patch.
+
 ~~~js
 ctx.updateParams({
   sourceFile: {
@@ -510,7 +528,7 @@ Page open/close and task start/finish are independent. Switching tools during a 
 
 Each action retains its form and latest run output when switching actions or tools during the current app session. **Reset** restores the current action's manifest defaults, removes dynamic form overrides, and clears its run and hook output without affecting other actions. It cancels that action's pending hooks and ignores their late replies; After clearing, a manual reset triggers `actionReset` with the restored default form; it does not trigger `paramsChange`, `actionOpen` or `actionClose`. Reset is disabled while the tool has a running task. Saved tool files and on-disk logs are not removed.
 
-Logs, ordinary results, tables and completion messages share frontend receipt order and timestamps, including messages received in the same millisecond. Hook and action output are not grouped ahead of one another. Progress and links use separate controls; a collapsible section remains at its first position while later fragments append within it.
+The frontend displays logs, ordinary results, tables and completion messages from hooks and actions together in the order it receives them. Each message shows its receipt time. Messages received in the same millisecond retain their order. Progress and links use separate controls. A collapsible section stays in its original position as new fragments are appended.
 
 <a id="localization"></a>
 
@@ -528,4 +546,16 @@ docs:
   - { id: guide, locale: zh-CN, title: 使用说明, path: README.zh.md }
 ~~~
 
-Before distributing a ZIP, import it into ToolDeck, install the environment and run each action. Check a missing required input, both display languages and the saved output location. For updates, test importing a higher version over the previous one. The [application guide](user-guide.md) describes the import and upgrade flow.
+### ZIP import filters
+
+ToolDeck skips the following entries before reading the manifest on every import, reimport, upgrade, reinstall and downgrade. Names are matched case-insensitively at every depth. Ignoring a directory skips its entire contents.
+
+| Entry type | Ignored names |
+| --- | --- |
+| Files and directories | All names starting with a dot, including `.tooldeck/`, `.git/`, `.venv/`, `.env` and `.npmrc` |
+| Directories | `node_modules/`, `tests/`, `__pycache__/`, `__MACOSX/` |
+| Files | `Thumbs.db`, `desktop.ini` |
+
+Keep entry scripts, icons, documentation and runtime assets outside ignored paths. Declare dependencies in the manifest. Exclude `.tooldeck/` and credential files before packaging to avoid distributing local settings, run data and logs. Import filtering leaves the original ZIP and retained local settings, run data and logs intact.
+
+Before distributing a ZIP, import it into ToolDeck, install the environment and run each action. Check a missing required input, both display languages and the saved output location. For updates, verify the upgrade flow and confirm that local data is preserved. The [application guide](user-guide.md) describes the import and upgrade flow.

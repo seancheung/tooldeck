@@ -113,7 +113,7 @@ mod tests {
                 "x":{"schema":{"default":{"en":"literal"}},"ui":{"options":[{"value":{"en":"literal"},"label":{"zh-CN":"localized choice"}}]}}
             }}},
             "docs":[{"id":"guide","locale":"en","path":"en.md"},{"id":"guide","locale":"zh-CN","path":"zh.md"},
-                    {"id":"api","locale":"en","path":"api.md"},{"id":"old","path":"old.md"}]
+                    {"id":"api","locale":"en","path":"api.md"},{"id":"common","path":"common.md"}]
         });
         let zh = localize_manifest(input.clone(),"zh-CN").unwrap();
         assert_eq!(zh["name"],"localized tool");
@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(zh["actions"]["go"]["params"]["x"]["schema"]["default"], json!({"en":"literal"}));
         assert_eq!(zh["docs"][0]["path"],"zh.md");
         assert_eq!(zh["docs"][1]["path"],"api.md");
-        assert_eq!(zh["docs"][2]["path"],"old.md");
+        assert_eq!(zh["docs"][2]["path"],"common.md");
         let en = localize_manifest(input,"en").unwrap();
         assert!(en["actions"]["go"]["params"]["x"]["ui"]["options"][0].get("label").is_none());
         assert_eq!(en["docs"][0]["path"],"en.md");

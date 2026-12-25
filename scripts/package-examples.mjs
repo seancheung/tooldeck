@@ -9,7 +9,8 @@ for (const name of fs.readdirSync(root)) {
   const entries = {};
   function add(dir, prefix = '') {
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (['.venv', 'node_modules', '.tooldeck', '__pycache__'].includes(item.name)) continue;
+      const excluded = item.isDirectory() ? ['node_modules', 'tests', '__pycache__', '__macosx'] : ['thumbs.db', 'desktop.ini'];
+      if (item.name.startsWith('.') || excluded.includes(item.name.toLowerCase())) continue;
       const relative = prefix + item.name;
       if (item.isDirectory()) add(path.join(dir, item.name), relative + '/');
       else entries[relative] = fs.readFileSync(path.join(dir, item.name));

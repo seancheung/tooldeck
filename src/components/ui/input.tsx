@@ -42,7 +42,7 @@ export type InputProps = Omit<
     defaultValue?: string;
     icon?: React.ReactNode;
     onChange?: (value: string) => void;
-    onNativeChange?: React.ChangeEventHandler<HTMLInputElement>;
+    suffix?: React.ReactNode;
   };
 
 export default function Input({
@@ -54,7 +54,7 @@ export default function Input({
   value,
   defaultValue,
   onChange,
-  onNativeChange,
+  suffix,
   ...props
 }: InputProps) {
   return (
@@ -66,8 +66,9 @@ export default function Input({
         className="w-0 flex-1 border-none bg-transparent outline-none"
         value={value === null ? "" : value}
         defaultValue={defaultValue}
-        onChange={(e) => { onChange?.(e.target.value); onNativeChange?.(e); }}
+        onChange={(e) => onChange?.(e.target.value)}
       />
+      {suffix}
     </div>
   );
 }

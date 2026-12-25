@@ -41,6 +41,7 @@ export type InputPasswordProps = Omit<
     defaultValue?: string;
     icon?: React.ReactNode;
     visibilityLabel?: string;
+    suffix?: React.ReactNode;
     onChange?: (value: string) => void;
   };
 
@@ -48,6 +49,7 @@ export default function InputPassword({
   error,
   icon,
   visibilityLabel,
+  suffix,
   className,
   size,
   disabled,
@@ -69,6 +71,7 @@ export default function InputPassword({
         defaultValue={defaultValue}
         onChange={(e) => onChange?.(e.target.value)}
       />
+      {suffix}
       <Tooltip content={visibilityLabel}>
       <button
         type="button"

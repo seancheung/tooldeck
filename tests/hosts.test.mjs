@@ -13,7 +13,7 @@ const hasPython = !spawnSync(python, ['--version']).error;
 
 async function runHost(runtime, action, params, directory) {
   const events = [];
-  const context = { locale: 'zh-CN', apiVersion:'1.0.0', runId:'test-run', toolId:'test.tool', toolVersion:'1.0.0', actionId:action, params, settings:{prefix:'Hello',uppercase:false},paths:{tool:root,data:directory,temp:directory} };
+  const context = { locale: 'zh-CN', apiVersion:'1.1.0', runId:'test-run', toolId:'test.tool', toolVersion:'1.0.0', actionId:action, params, settings:{prefix:'Hello',uppercase:false},paths:{tool:root,data:directory,temp:directory} };
   if (action === 'hook') context.hookEvent = {type: 'paramsChange', changedKeys: ['name']};
   let channelError;
   const server = net.createServer(socket=>{
@@ -26,7 +26,7 @@ async function runHost(runtime, action, params, directory) {
   let actionEntry = entry;
   if (action === 'clear' || action === 'invalid-clear') {
     actionEntry = path.join(directory, runtime === 'node' ? 'clear.mjs' : 'clear.py');
-    const args = action === 'clear' ? '' : '"old-hook-id"';
+    const args = action === 'clear' ? '' : '"unexpected"';
     fs.writeFileSync(actionEntry, runtime === 'node'
       ? `export function main(ctx) { ctx.log("before"); ctx.clearOutput(${args}); ctx.log("after"); }`
       : `def main(ctx):\n    ctx.log("before")\n    ctx.clearOutput(${args})\n    ctx.log("after")\n`);

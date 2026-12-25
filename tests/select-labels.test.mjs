@@ -68,6 +68,91 @@ test('select displays labels, preserves enum indices and typed selection, and fa
   assert.match(html, /value="3">1<\/option>/);
 });
 
+test('select placeholders are never options and only optional selections without defaults can clear', () => {
+  function render({required = false, schema = {}, values = {}} = {}) {
+    const fields = {mode:{required, schema:{enum:['render','extract',0,false,null,''], ...schema},
+      ui:{component:'select', placeholder:'Pick a mode', options:[{value:'render',label:'Render page'}]}}};
+    return renderToStaticMarkup(React.createElement(FieldForm, {fields,values,onChange() {}}));
+  }
+  const empty = render();
+  assert.match(empty, /Pick a mode/);
+  assert.equal(empty.match(/<option\b/g).length, 6);
+  assert.doesNotMatch(empty, /<option[^>]*>Pick a mode|selected=""|aria-label="Clear selection"/);
+  for (const [index, item] of ['render','extract',0,false,null,''].entries()) {
+    const initial = render({schema:{default:item}});
+    assert.match(initial, new RegExp('value="'+index+'" selected=""'));
+    assert.doesNotMatch(initial, /aria-label="Clear selection"/);
+    assert.match(render({values:{mode:item}}), /aria-label="Clear selection"/);
+    assert.doesNotMatch(render({required:true, values:{mode:item}}), /aria-label="Clear selection"/);
+  }
+  assert.doesNotMatch(render({schema:{default:'render'},values:{mode:'extract'}}), /aria-label="Clear selection"/);
+  assert.match(render({required:true}), /<select[^>]*required=""/);
+});
+
+test('only an optional multi-select without a default selection can be emptied', () => {
+  const render = (initial, required = false) => renderToStaticMarkup(React.createElement(FieldForm, {
+    fields:{types:{required,schema:{type:'array',items:{enum:['srt','ass']},default:initial},
+      ui:{component:'select',multiple:true}}}, values:{types:['srt']}, onChange() {}
+  }));
+  assert.match(render([]), /aria-label="Clear selection"/);
+  assert.match(render([]), /aria-label="Remove srt"/);
+  assert.doesNotMatch(render(['ass']), /aria-label="(Clear selection|Remove srt)"/);
+  assert.doesNotMatch(render([], true), /aria-label="(Clear selection|Remove srt)"/);
+});
+
+test('editable text, password and multiline controls offer a clear action when populated', () => {
+  const fields = {
+    title:{required:true,schema:{type:'string'}},
+    key:{secret:true,schema:{type:'string'},ui:{component:'password'}},
+    notes:{schema:{type:'string'},ui:{component:'textarea'}},
+    tags:{schema:{type:'array'},ui:{component:'tags'}},
+    config:{schema:{type:'object'}},
+  };
+  const render = (values, disabled = false) => renderToStaticMarkup(React.createElement(FieldForm, {
+    fields, values, disabled, onChange() {}
+  }));
+  const values = {title:'Hello', key:'sample', notes:'First line', tags:['a'], config:{x:1}};
+  assert.equal(render(values).match(/aria-label="Clear text"/g).length, 5);
+  assert.match(render(values), /type="password"/);
+  assert.doesNotMatch(render(values,true), /aria-label="Clear text"/);
+  assert.doesNotMatch(render({}), /aria-label="Clear text"/);
+});
+
+test('multi-select renders typed labels, tags and a required multiple control', () => {
+  const fields = { formats: { required:true, schema:{type:'array',items:{enum:[1,'1','srt']}},
+    ui:{component:'select',multiple:true,placeholder:'All types',description:'Choose formats',
+      options:[{value:1,label:'Number one'},{value:'1',label:'String one'}]} } };
+  const render = formats => renderToStaticMarkup(React.createElement(FieldForm, {
+    fields, values:{formats}, onChange() {}
+  }));
+  const html = render([1,'srt']);
+  assert.match(html, /aria-label="Remove Number one"/);
+  assert.match(html, /aria-label="Remove srt"/);
+  assert.match(html, /aria-describedby="description-field-formats"/);
+  assert.match(html, /<select[^>]*multiple=""[^>]*required=""/);
+  assert.match(html, /value="0" selected="">Number one/);
+  assert.match(html, /value="1">String one/);
+  assert.match(html, /value="2" selected="">srt/);
+  assert.match(render([]), /All types/);
+  assert.doesNotMatch(render([]), /aria-label="Remove/);
+});
+
+test('multi-select patches validate the live array, including clearing the last option', () => {
+  const {newForm, applyPatch, formFields} = loadComponent('src/paramForm.ts');
+  const fields = { types: {schema:{type:'array',items:{type:'string'}},ui:{component:'select',multiple:true}} };
+  const options = [{value:'srt', label:'SRT'},{value:'ass',label:'ASS'}];
+  const form = applyPatch(newForm({}, fields), {types:{options, value:['ass','srt']}});
+  const effective = formFields(fields,form);
+  assert.deepEqual(effective.types.schema.items.enum,['srt','ass']);
+  assert.equal(fields.types.schema.items.enum, undefined);
+  assert.throws(() => applyPatch(form, {types:{options:options.slice(1)}}));
+  assert.throws(() => applyPatch(form, {types:{value:['pgs']}}));
+  assert.deepEqual(applyPatch(form,{types:{options:[],value:[]}}).values.types, []);
+  const single = newForm({types:['srt']});
+  assert.throws(() => applyPatch(single, {types:{options}}));
+  assert.doesNotThrow(() => applyPatch(single, {types:{options:[{value:['srt']}]}}));
+});
+
 test('nested conditions show required fields using current values and defaults', () => {
   const fields = {
     note: { required: true, schema: { type: 'string' }, availableWhen: { op: 'and', cond: [
@@ -85,11 +170,14 @@ test('nested conditions show required fields using current values and defaults',
   assert.equal(visible({ mode: 'basic', count: 2 }), false);
 });
 
+const { ImportDialog, HostApiDialog, isHostApiMismatch } = loadComponent('src/ImportDialog.tsx', {
+  './i18n': i18n,
+  '@phosphor-icons/react': { WarningCircleIcon: () => null },
+  './components/ui/dialog': ({ title, description, children, footer }) =>
+    React.createElement('div', null, title, description, children, footer),
+});
+
 test('import confirmation names the version change and shows the installed and incoming versions', () => {
-  const { ImportDialog } = loadComponent('src/ImportDialog.tsx', {
-    './i18n': i18n,
-    './components/ui/dialog': ({ title, children, footer }) => React.createElement('div', null, title, children, footer),
-  });
   const manifest = { id: 'test.tool', name: 'Example', version: '2.0.0', runtime: { kind: 'nodejs' }, actions: {} };
   for (const [previousVersion, versionChange, en, zh] of [
     [null, null, 'Import', '确认导入'],
@@ -102,8 +190,34 @@ test('import confirmation names the version change and shows the installed and i
       const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, { value: locale },
         React.createElement(ImportDialog, { details, busy: false })));
       assert.ok(html.includes('>' + label + '</button>'));
+      assert.ok(!html.includes('type="checkbox"'));
       assert.ok(html.includes(previousVersion ? 'v' + previousVersion + ' → v2.0.0' : '<dd>v2.0.0</dd>'));
     }
+  }
+});
+
+test('reimport offers to restore saved settings by default and explains discarding them', () => {
+  const manifest = { id: 'test.tool', name: 'Example', version: '2.0.0', runtime: { kind: 'nodejs' }, actions: {} };
+  const details = { manifest, previousVersion: null, versionChange: null, restoreSettings: true };
+  for (const [locale, label, hint] of [['en', 'Restore previous settings', 'after a successful import'], ['zh-CN', '恢复之前的工具设置', '导入成功后删除']]) {
+    const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, { value: locale },
+      React.createElement(ImportDialog, { details, busy: false })));
+    assert.match(html, /<input[^>]*type="checkbox"[^>]*aria-checked="true"/);
+    assert.ok(html.includes(label) && html.includes(hint));
+  }
+});
+
+test('incompatible imports show both Host API versions without an import action', () => {
+  const details = {kind:'incompatibleHostApi', name:'Example',version:'2.3.4',required:'>=1.2.0 <2.0.0',current:'1.1.0'};
+  assert.equal(isHostApiMismatch(details), true);
+  assert.equal(isHostApiMismatch('Invalid ZIP entry path'), false);
+  for (const [locale, title, label] of [['en','Incompatible Host API version','OK'], ['zh-CN','Host API 版本不兼容','知道了']]) {
+    const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:locale},
+      React.createElement(HostApiDialog, {details, close() {}})));
+    assert.ok(html.includes(title) && html.includes('Example') && html.includes('v2.3.4'));
+    assert.ok(html.includes('&gt;=1.2.0 &lt;2.0.0') && html.includes('1.1.0'));
+    assert.equal(html.match(/<button\b/g)?.length,1);
+    assert.ok(html.includes('>'+label+'</button>'));
   }
 });
 

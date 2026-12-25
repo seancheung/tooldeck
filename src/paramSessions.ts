@@ -11,7 +11,7 @@ export class ParamSessions {
   select(tool: Tool, actionId: string, defaults: Record<string, Json>) {
     const scope = actionScope(tool, actionId);
     this.actions.set(toolScope(tool), actionId);
-    if (!this.forms.has(scope)) this.forms.set(scope, newForm(defaults));
+    if (!this.forms.has(scope)) this.forms.set(scope, newForm(defaults, tool.manifest.actions[actionId]?.params));
     return {scope, form: this.forms.get(scope)!};
   }
   patch(scope: string, patch: ParamPatch) {

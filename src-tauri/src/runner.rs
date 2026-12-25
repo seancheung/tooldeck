@@ -1,4 +1,4 @@
-use crate::{model::*, storage};
+use crate::{app_log, model::*, storage};
 use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 pub type EventSink = Arc<dyn Fn(&str, &str, Value) + Send + Sync>;
@@ -25,17 +25,31 @@ fn executable(config: &Config, kind: &str) -> Result<String> {
         "powershell" => detected.powershell,
         "bash" => detected.bash,
         _ => None,
-    }.ok_or(format!("{kind} was not found. Check the runtime path in app settings."))
+    }.ok_or_else(|| {
+        app_log::warn(config, "runtime", format!("Executable not found runtime={kind}"));
+        format!("{kind} was not found. Check the runtime path in app settings.")
+    })
 }
 async fn system_python(uv: &str, version: &str) -> Result<String> {
     // uv accepts a PEP 440 range; manifest ranges use space-separated comparators.
     let request = version.split_whitespace().collect::<Vec<_>>().join(",");
     capture(uv, &["python", "find", "--system", "--no-python-downloads", &request]).await
 }
-async fn check_version(program: &str, runtime: &Runtime) -> Result<()> {
-    let text = if runtime.kind == "powershell" { capture(program, &["-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"]).await? } else { capture(program, &["--version"]).await? };
-    let version = text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find(|s| s.matches('.').count() >= 2).ok_or(format!("Unrecognized runtime version: {text}"))?;
-    if !version_matches(version, &runtime.version)? { return Err(format!("Installed {0} {version} does not satisfy {1}", runtime.kind, runtime.version)); }
+fn version_number(text: &str) -> Option<&str> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find(|s| s.matches('.').count() >= 2)
+}
+async fn check_version(config: &Config, program: &str, runtime: &Runtime, report: bool) -> Result<()> {
+    let args: &[&str] = if runtime.kind == "powershell" { &["-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"] } else { &["--version"] };
+    let text = capture(program, args).await.inspect_err(|_| app_log::warn(config, "runtime", format!("Version check failed runtime={}", runtime.kind)))?;
+    let version = version_number(&text).ok_or_else(|| {
+        app_log::warn(config, "runtime", format!("Unrecognized version runtime={}", runtime.kind));
+        format!("Unrecognized runtime version: {text}")
+    })?;
+    if !version_matches(version, &runtime.version)? {
+        app_log::warn(config, "runtime", format!("Version mismatch runtime={} version={version} required={}", runtime.kind, app_log::field(&runtime.version)));
+        return Err(format!("Installed {0} {version} does not satisfy {1}", runtime.kind, runtime.version));
+    }
+    if report { app_log::info(config, "runtime", format!("Using runtime={} version={version}", runtime.kind)); }
     Ok(())
 }
 async fn terminate(child: &mut tokio::process::Child) {
@@ -46,9 +60,10 @@ async fn terminate(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
-async fn process(mut cmd: Command, app: &EventSink, run: &str, flag: Arc<AtomicBool>, timeout: u64) -> Result<()> {
+async fn process(config: &Config, mut cmd: Command, app: &EventSink, run: &str, flag: Arc<AtomicBool>, timeout: u64, install_step: Option<&str>) -> Result<()> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(error)?;
+    let mut child = cmd.spawn().inspect_err(|e| app_log::error(config, "host",
+        format!("Spawn failed runId={} kind={:?}", app_log::field(run), e.kind()))).map_err(error)?;
     let stdout = child.stdout.take().unwrap(); let stderr = child.stderr.take().unwrap();
     let app1 = app.clone(); let run1 = run.to_owned();
     let out = tokio::spawn(crate::console_output::read(stdout, app1, run1, "info"));
@@ -64,6 +79,9 @@ async fn process(mut cmd: Command, app: &EventSink, run: &str, flag: Arc<AtomicB
     // Flush ordinary output before reporting completion.
     let _ = tokio::time::timeout(Duration::from_secs(2), out).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), err).await;
+    if let (Some(step), Ok(())) = (install_step, &status) {
+        app_log::info(config, "install", format!("Completed step={step} runId={} exitCode=0 duration={}ms", app_log::field(run), started.elapsed().as_millis()));
+    }
     status
 }
 async fn npm_command(config: &Config, dir: &Path) -> Result<Command> {
@@ -81,9 +99,39 @@ pub async fn job(app: &EventSink, config: &Config, id: &str, run: &str, operatio
     job_with_form(app, config, id, run, operation, action_id, params, json!({}), flag).await
 }
 pub async fn job_with_form(app: &EventSink, config: &Config, id: &str, run: &str, operation: &str, action_id: Option<&str>, params: Value, overrides: Value, flag: Arc<AtomicBool>) -> Result<String> {
-    // Deleting logs must not create a new log for the deletion itself.
-    if operation == "delete" { return job_inner(app, config, id, run, operation, action_id, params, overrides, flag).await; }
-    let log = Arc::new(crate::run_logs::RunLog::new(config)?);
+    let started = Instant::now();
+    let details = || format!("tool={} operation={} action={} runId={}", app_log::field(id), app_log::field(operation),
+        app_log::field(action_id.unwrap_or("-")), app_log::field(run));
+    if operation != "hook" { app_log::info(config, "runner", format!("Started {}", details())); }
+    let result = if operation == "delete" {
+        // Deleting a tool must never create a new log inside its directory.
+        job_inner(app, config, id, run, operation, action_id, params, overrides, flag).await
+    } else {
+        run_with_log(app, config, id, run, operation, action_id, params, overrides, flag).await
+    };
+    let elapsed = started.elapsed().as_millis();
+    match &result {
+        Ok(_) if operation == "hook" => (),
+        Ok(_) => {
+            let code = if operation == "run" { " exitCode=0" } else { "" };
+            app_log::info(config, "runner", format!("Completed {} duration={elapsed}ms{code}", details()));
+        }
+        Err(e) if e == "Cancelled" && operation == "hook" => (),
+        Err(e) if e == "Cancelled" || e == "Run timed out" =>
+            app_log::warn(config, "runner", format!("{e} {} duration={elapsed}ms", details())),
+        Err(e) => {
+            // Never copy arbitrary runtime errors or validation input into the application log.
+            let reason = e.strip_prefix("Process exited with code ").and_then(|s| s.parse::<i32>().ok())
+                .map(|code| format!(" exitCode={code}")).unwrap_or_default();
+            app_log::error(config, "runner", format!("Failed {} duration={elapsed}ms{reason}", details()));
+        }
+    }
+    result
+}
+
+async fn run_with_log(app: &EventSink, config: &Config, id: &str, run: &str, operation: &str, action_id: Option<&str>, params: Value, overrides: Value, flag: Arc<AtomicBool>) -> Result<String> {
+    let log = Arc::new(crate::run_logs::RunLog::new(config, id)
+        .inspect_err(|_| app_log::error(config, "filesystem", format!("Cannot open run log runId={}", app_log::field(run))))?);
     log.record(run, "started", &json!({"toolId":id,"operation":operation,"actionId":action_id}));
     let downstream = app.clone();
     let writer = log.clone();
@@ -94,7 +142,7 @@ pub async fn job_with_form(app: &EventSink, config: &Config, id: &str, run: &str
     let result = job_inner(&sink, config, id, run, operation, action_id, params, overrides, flag).await;
     let status = match &result { Ok(_) => "success", Err(e) if e == "Cancelled" => "cancelled", Err(_) => "error" };
     log.record(run, "finished", &json!({"status":status,"message":result.as_ref().map(|v| v.as_str()).unwrap_or_else(|e| e.as_str())}));
-    log.finish()?;
+    log.finish().inspect_err(|_| app_log::error(config, "filesystem", format!("Cannot save run log runId={}", app_log::field(run))))?;
     result
 }
 
@@ -106,7 +154,8 @@ impl Drop for RunTemp {
 async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operation: &str, action_id: Option<&str>, params: Value, overrides: Value, flag: Arc<AtomicBool>) -> Result<String> {
     let dir = storage::tool_dir(config, id)?;
     if operation == "delete" {
-        let options = if params.is_null() { storage::DeleteOptions::default() } else { serde_json::from_value(params).map_err(error)? };
+        let options: storage::DeleteOptions = serde_json::from_value(params).map_err(error)?;
+        app_log::info(config, "tools", format!("Deleting tool={id} deleteSettings={} deleteData={} deleteLogs={}", options.settings, options.data, options.logs));
         let config = config.clone(); let id = id.to_owned();
         tauri::async_runtime::spawn_blocking(move || storage::delete(&config, &id, options)).await.map_err(error)??;
         return Ok("Deleted".into());
@@ -124,30 +173,34 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
         if marker.exists() { std::fs::remove_file(&marker).map_err(error)?; }
         if m.runtime.kind == "python" {
             let uv = executable(config, "uv")?;
+            if let Ok(Ok(text)) = tokio::time::timeout(Duration::from_secs(2), capture(&uv, &["--version"])).await {
+                if let Some(version) = version_number(&text) { app_log::info(config, "runtime", format!("Using runtime=uv version={version}")); }
+            }
             let interpreter = python_venv(&dir);
             if !interpreter.is_file() || !dir.join(".venv/pyvenv.cfg").is_file() {
-                let base = system_python(&uv, &m.runtime.version).await?;
-                check_version(&base, &m.runtime).await?;
+                let base = system_python(&uv, &m.runtime.version).await.inspect_err(|_|
+                    app_log::warn(config, "runtime", format!("Python discovery failed required={}", app_log::field(&m.runtime.version))))?;
+                check_version(config, &base, &m.runtime, true).await?;
                 emit(app, run, "log", json!({"message":crate::locale::host_text(&config.locale, "Creating Python environment .venv"),"level":"info"}));
                 let mut cmd = command(&uv);
                 cmd.args(["venv", "--python", &base, "--no-python-downloads"])
                     .arg(dir.join(".venv")).current_dir(&dir);
-                process(cmd, app, run, flag.clone(), 0).await?;
+                process(config, cmd, app, run, flag.clone(), 0, Some("venv")).await?;
             }
             let path = interpreter.to_string_lossy();
-            check_version(&path, &m.runtime).await?;
+            check_version(config, &path, &m.runtime, true).await?;
             if let Some(deps) = &m.dependencies {
                 let mut cmd = command(&uv);
                 cmd.args(["pip", "install", "--python"]).arg(&interpreter)
                     .arg("-r").arg(&deps.file).current_dir(&dir);
-                process(cmd, app, run, flag, 0).await?;
+                process(config, cmd, app, run, flag, 0, Some("pip")).await?;
             }
             write_json(&marker, &json!({"version":m.version,"runtime":"python","python":path}))?;
         } else if let Some(deps) = &m.dependencies {
-            check_version(&executable(config, "nodejs")?, &m.runtime).await?;
+            check_version(config, &executable(config, "nodejs")?, &m.runtime, true).await?;
             let mut cmd = npm_command(config, &dir).await?;
             cmd.arg(if deps.lockfile.is_some() { "ci" } else { "install" }).args(["--no-audit", "--no-fund"]);
-            process(cmd, app, run, flag, 0).await?;
+            process(config, cmd, app, run, flag, 0, Some("npm")).await?;
             std::fs::create_dir_all(dir.join("node_modules")).map_err(error)?;
             write_json(&marker, &json!({"version":m.version,"runtime":m.runtime.kind}))?;
         }
@@ -161,7 +214,7 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
     let effective = crate::param_patch::form_fields(&fields, &overrides)?;
     let (entry_name, event, params) = if operation == "hook" {
         let hook = params["hookId"].as_str().and_then(|id| m.hooks.get(id)).ok_or("Hook not found")?;
-        if params["event"].as_str().unwrap_or("paramsChange") != hook.event { return Err("Hook event mismatch".into()); }
+        if params["event"].as_str() != Some(hook.event.as_str()) { return Err("Hook event mismatch".into()); }
         let mut event = json!({"type":hook.event});
         if hook.event == "paramsChange" {
             let keys = params["changedKeys"].as_array().ok_or("Missing changedKeys")?;
@@ -177,12 +230,12 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
     };
     let settings = values(&m.settings, &read_json(&dir.join(".tooldeck/settings.json")), event.is_none())?;
     let runtime = if m.runtime.kind == "python" { python_venv(&dir).to_string_lossy().into_owned() } else { executable(config, &m.runtime.kind)? };
-    check_version(&runtime, &m.runtime).await?;
+    check_version(config, &runtime, &m.runtime, event.is_none()).await?;
     let temporary = RunTemp(std::env::temp_dir().join(format!("tooldeck-run-{}", uuid::Uuid::new_v4())));
-    let data = Path::new(&config.data_dir).join("data").join(id);
+    let data = dir.join(".tooldeck").join("data");
     let temp = &temporary.0;
-    for p in [&data, temp] { std::fs::create_dir_all(p).map_err(error)?; }
-    let mut context = json!({"locale":config.locale,"apiVersion":"1.0.0","runId":run,"toolId":id,"toolVersion":m.version,"actionId":action_id,"params":params,"settings":settings,"paths":{"tool":dir,"data":data,"temp":temp}});
+    for p in [&data, temp] { std::fs::create_dir_all(p).inspect_err(|e| app_log::io_failure(config, "Create run directory", e)).map_err(error)?; }
+    let mut context = json!({"locale":config.locale,"apiVersion":HOST_API_VERSION,"runId":run,"toolId":id,"toolVersion":m.version,"actionId":action_id,"params":params,"settings":settings,"paths":{"tool":dir,"data":data,"temp":temp}});
     if let Some(event) = &event { context["hookEvent"] = event.clone(); }
     let entry = dir.join(entry_name);
     let mut cmd = command(&runtime); cmd.current_dir(&dir);
@@ -195,7 +248,8 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
     }
     let mut ipc = None;
     if matches!(m.runtime.kind.as_str(), "python"|"nodejs") {
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(error)?;
+        let listener = TcpListener::bind("127.0.0.1:0").await.inspect_err(|e| app_log::error(config, "host",
+            format!("Bind failed runId={} kind={:?}", app_log::field(run), e.kind()))).map_err(error)?;
         let port = listener.local_addr().map_err(error)?.port();
         let host_dir = temp;
         let (name, source) = if m.runtime.kind == "python" { ("python_host.py", include_str!("../hosts/python_host.py")) } else { ("node_host.mjs", include_str!("../hosts/node_host.mjs")) };
@@ -236,15 +290,28 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
         for (prefix, values) in [("TOOLDECK_PARAM_", &params), ("TOOLDECK_SETTING_", &settings)] {
             for (key,value) in values.as_object().unwrap() { cmd.env(format!("{prefix}{}", key.to_ascii_uppercase()), value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())); }
         }
-        for (key,value) in [("LOCALE",config.locale.as_str()),("API_VERSION","1.0.0"),("RUN_ID",run),("TOOL_ID",id),("TOOL_VERSION",&m.version),("ACTION_ID",action_id)] { cmd.env(format!("TOOLDECK_{key}"), value); }
+        for (key,value) in [("LOCALE",config.locale.as_str()),("API_VERSION",HOST_API_VERSION),("RUN_ID",run),("TOOL_ID",id),("TOOL_VERSION",&m.version),("ACTION_ID",action_id)] { cmd.env(format!("TOOLDECK_{key}"), value); }
         for (key,path) in [("TOOL",&dir),("DATA",&data),("TEMP",temp)] { cmd.env(format!("TOOLDECK_{key}_DIR"), path); }
     }
     if event.is_none() { emit(app, run, "log", json!({"message":format!("{} · {}", crate::locale::host_text(&config.locale, "Starting"), action["name"].as_str().unwrap_or(action_id)),"level":"info"})); }
     let timeout = if event.is_some() { 30 } else { action["execution"]["timeoutSeconds"].as_u64().unwrap_or(0) };
-    let result = process(cmd, app, run, flag, timeout).await;
+    let result = process(config, cmd, app, run, flag, timeout, None).await;
     if let Some(mut ipc) = ipc {
-        if result.is_err() { ipc.abort(); } else {
-            match tokio::time::timeout(Duration::from_secs(5), &mut ipc).await { Ok(joined) => joined.map_err(error)??, Err(_) => { ipc.abort(); return Err("The ctx event channel did not close normally".into()); } }
+        if result.is_err() && !ipc.is_finished() { ipc.abort(); } else {
+            let channel = match tokio::time::timeout(Duration::from_secs(5), &mut ipc).await {
+                Ok(joined) => joined.map_err(error).and_then(|r| r),
+                Err(_) => { ipc.abort(); Err("The ctx event channel did not close normally".into()) }
+            };
+            if let Err(e) = channel {
+                let reason = match e.as_str() {
+                    "Invalid ctx event sequence" => "invalid_sequence",
+                    "Event is missing type" => "missing_type",
+                    "The ctx event channel did not close normally" => "timeout",
+                    _ => "communication_or_protocol",
+                };
+                app_log::error(config, "host", format!("Event channel failed runId={} reason={reason}", app_log::field(run)));
+                if result.is_ok() { return Err(e); }
+            }
         }
     }
     result?;

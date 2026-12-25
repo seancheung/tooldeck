@@ -1,4 +1,4 @@
-use crate::model::{error, values, Result};
+use crate::model::{error, multi_select, option_schema, values, Result};
 use serde_json::{json, Map, Value};
 
 type Fields = Map<String, Value>;
@@ -21,7 +21,7 @@ pub fn validate_patch(fields: &Fields, patch: &Value) -> Result<()> {
         if let Some(options) = change.get("options") {
             let select = field["ui"]["component"].as_str().map_or(field["schema"]["enum"].is_array(), |s| s == "select");
             if !select { return Err(format!("{key}: options require a select field")); }
-            let validator = jsonschema::validator_for(&field["schema"]).map_err(error)?;
+            let validator = jsonschema::validator_for(option_schema(field)).map_err(error)?;
             let options = options.as_array().ok_or("Expected an options array")?;
             let mut strings = std::collections::HashSet::new();
             let mut others = Vec::new();
@@ -40,8 +40,12 @@ pub fn validate_patch(fields: &Fields, patch: &Value) -> Result<()> {
                     return Err(format!("{key}: invalid or duplicate option"));
                 }
             }
-            if change.get("value").is_some_and(|v| !options.iter().any(|opt| crate::model::json_equal(&opt["value"], v))) {
-                return Err(format!("{key}: selected value is outside the options"));
+            if let Some(value) = change.get("value") {
+                let allowed = |v: &Value| options.iter().any(|opt| crate::model::json_equal(&opt["value"], v));
+                let valid = if multi_select(field) {
+                    value.as_array().is_some_and(|items| items.iter().all(allowed))
+                } else { allowed(value) };
+                if !valid { return Err(format!("{key}: selected value is outside the options")); }
             }
         }
     }
@@ -59,14 +63,15 @@ pub fn form_fields(fields: &Fields, overrides: &Value) -> Result<Fields> {
         }
         if change["unset"] == true { field["schema"].as_object_mut().unwrap().remove("default"); }
         let options = change["options"].as_array();
-        let dynamic_select = field["ui"]["component"] == "select" && !field["schema"]["enum"].is_array();
+        let dynamic_select = field["ui"]["component"] == "select" && !option_schema(field)["enum"].is_array();
         if options.is_some() || dynamic_select {
             let allowed: Vec<_> = options.into_iter().flatten().map(|opt| &opt["value"]).collect();
-            // An empty list must reject every supplied value, including null.
+            // Restrict each item, leaving the array's own constraints intact.
+            let schema = if multi_select(field) { &mut field["schema"]["items"] } else { &mut field["schema"] };
             if allowed.is_empty() {
-                field["schema"]["not"] = json!({});
+                schema["not"] = json!({});
             } else {
-                field["schema"]["enum"] = json!(allowed);
+                schema["enum"] = json!(allowed);
             }
         }
     }
@@ -91,6 +96,35 @@ mod tests {
             json!({"count":{"value":-1}}), json!({"count":{"options":[]}}),
             json!({"count":{"value":1,"unset":true}}), json!({"count":{"required":false}})
         ] { assert!(validate_patch(&fields,&bad).is_err(), "{bad}"); }
+    }
+
+    #[test]
+    fn multi_select_validates_each_dynamic_choice_and_preserves_array_constraints() {
+        let fields: Fields = serde_json::from_value(json!({
+            "formats":{"ui":{"component":"select","multiple":true},
+                       "schema":{"type":"array","items":{"type":"string","enum":["srt","ass","pgs"]},"uniqueItems":true}},
+            "dynamic":{"ui":{"component":"select","multiple":true},
+                       "schema":{"type":"array","items":{"type":"integer"},"default":[]}}
+        })).unwrap();
+        let initial = form_fields(&fields, &json!({})).unwrap();
+        assert!(values(&initial, &json!({"formats":["srt","ass"]}), true).is_ok());
+        assert!(values(&initial, &json!({"dynamic":[1]}), true).is_err());
+        let options = json!([{"value":"srt"},{"value":"ass"}]);
+        for bad in [
+            json!({"formats":{"options":options,"value":["ass","pgs"]}}),
+            json!({"formats":{"options":[{"value":"other"}]}}),
+            json!({"dynamic":{"options":[{"value":"1"}]}}),
+        ] { assert!(validate_patch(&fields, &bad).is_err()); }
+        let effective = form_fields(&fields, &json!({
+            "formats":{"options":options,"value":["ass","srt"]},
+            "dynamic":{"options":[{"value":1}],"value":[1]}
+        })).unwrap();
+        assert!(values(&effective, &json!({"dynamic":[1],"formats":["ass","srt"]}), true).is_ok());
+        assert!(values(&effective, &json!({"formats":["pgs"]}), true).is_err());
+        assert!(values(&effective, &json!({"formats":["ass","ass"]}), true).is_err());
+        let empty = form_fields(&fields, &json!({"formats":{"options":[],"value":[]}})).unwrap();
+        assert!(values(&empty, &json!({"formats":[]}), true).is_ok());
+        assert!(values(&empty, &json!({"formats":["srt"]}), true).is_err());
     }
 
     #[test]

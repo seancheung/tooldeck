@@ -14,7 +14,7 @@ export function DeleteToolDialog({tool, busy, close, submit}: {tool: Tool; busy:
       <p>{tr('Tool files and installed dependencies will be deleted.')}</p>
       <p>{tr('Also delete the selected data. Unchecked items will be kept.')}</p>
       <Checkbox className="" value={options.settings} disabled={busy} onChange={value=>setOptions({...options,settings:value})} label={tr('Tool settings')}/>
-      <p className="hint">{tr('Kept settings are restored when you import this tool again.')}</p>
+      <p className="hint">{tr('You can restore saved settings when you import this tool again.')}</p>
       <Checkbox className="delete-log-option" value={options.data} disabled={busy} onChange={value=>setOptions({...options,data:value})} label={tr('Run data (sessions, history and caches)')}/>
       <p className="hint">{tr('Includes persistent data saved by this tool.')}</p>
       <Checkbox className="delete-log-option" value={options.logs} disabled={busy} onChange={value=>setOptions({...options,logs:value})} label={tr('Run logs for this tool')}/>

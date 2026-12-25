@@ -5,12 +5,17 @@ type Override = {options?: Option[]; visible?: boolean; unset?: true};
 export type ParamPatch = Record<string, Override & {value?: Json}>;
 export type ParamForm = {
   values: Record<string, Json>;
+  multiSelects: ReadonlySet<string>;
   overrides: Record<string, Override>;
   revisions: Record<string, number>;
 };
 
-export function newForm(values: Record<string, Json> = {}): ParamForm {
-  return {values, overrides: {}, revisions: {}};
+export function newForm(values: Record<string, Json> = {}, fields: Record<string, Field> = {}): ParamForm {
+  // A single-select enum can itself contain arrays. Only explicit multi-selects
+  // should match each element of a patch against a separate option.
+  const multiSelects = new Set(Object.keys(fields).filter(key =>
+    fields[key].ui?.component === 'select' && fields[key].ui?.multiple));
+  return {values, multiSelects, overrides: {}, revisions: {}};
 }
 
 export function equal(a: Json | undefined, b: Json | undefined): boolean {
@@ -35,11 +40,14 @@ export function applyPatch(form: ParamForm, patch: ParamPatch): ParamForm {
     if (change.unset) delete values[key];
     if (Object.hasOwn(change, 'value') || change.unset) revisions[key] = (Object.hasOwn(revisions, key) ? revisions[key] : 0) + 1;
     const options = (change.options ?? previous.options);
-    if (options && Object.hasOwn(values, key) && !options.some(o => equal(o.value, values[key]))) {
-      throw new Error(`${key}: selected value is outside the options`);
+    if (options && Object.hasOwn(values, key)) {
+      const selected = values[key];
+      const allowed = (item: Json) => options.some(o => equal(o.value, item));
+      const valid = form.multiSelects.has(key) ? Array.isArray(selected) && selected.every(allowed) : allowed(selected);
+      if (!valid) throw new Error(`${key}: selected value is outside the options`);
     }
   }
-  return {values, overrides, revisions};
+  return {...form, values, overrides, revisions};
 }
 
 export function formFields(fields: Record<string, Field> = {}, form: ParamForm): Record<string, Field> {
@@ -50,7 +58,9 @@ export function formFields(fields: Record<string, Field> = {}, form: ParamForm):
     const field = {...original, schema: {...original.schema}, visible: change?.visible, revision};
     if (change?.unset) delete field.schema.default;
     if (change?.options) {
-      field.schema.enum = change.options.map(o => o.value);
+      const choices = change.options.map(o => o.value);
+      if (form.multiSelects.has(key)) field.schema.items = {...field.schema.items, enum: choices};
+      else field.schema.enum = choices;
       field.ui = {...field.ui, options: change.options.map(o => ({value:o.value, label:o.label ?? String(o.value)}))};
     }
     return [key, field];

@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::HashSet, fs, path::{Path, PathBuf}};
 
+pub const HOST_API_VERSION: &str = "1.1.0";
+
 pub type Result<T> = std::result::Result<T, String>;
 pub fn error(e: impl std::fmt::Display) -> String { e.to_string() }
 
@@ -57,20 +59,56 @@ pub struct Tool {
     pub issue: Option<String>,
 }
 
+// Keep ordinary import errors as strings for the existing diagnostic catalog.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ImportError {
+    IncompatibleHostApi { name: String, version: String, required: String, current: &'static str },
+    #[serde(untagged)]
+    Message(String),
+}
+
+impl From<String> for ImportError {
+    fn from(message: String) -> Self { Self::Message(message) }
+}
+impl From<&str> for ImportError {
+    fn from(message: &str) -> Self { Self::Message(message.into()) }
+}
+
+pub fn valid_tool_id(id: &str) -> bool {
+    !matches!(id, "" | "." | "..") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     read_manifest_for(dir, "en")
 }
 pub fn read_manifest_for(dir: &Path, locale: &str) -> Result<Manifest> {
+    read_import_manifest(dir, locale).map_err(|err| match err {
+        ImportError::Message(message) => message,
+        ImportError::IncompatibleHostApi { required, current, .. } =>
+            format!("This tool requires host API {required}. Current host API: {current}."),
+    })
+}
+pub fn read_import_manifest(dir: &Path, locale: &str) -> std::result::Result<Manifest, ImportError> {
     let text = fs::read_to_string(dir.join("manifest.yaml")).map_err(error)?;
     let raw: Value = serde_yaml::from_str(&text).map_err(error)?;
     let m: Manifest = serde_json::from_value(crate::locale::localize_manifest(raw, locale)?).map_err(error)?;
     if m.manifest_version != 1 { return Err("Only manifestVersion 1 is supported".into()); }
     let _: node_semver::Version = m.version.parse().map_err(|e| format!("Invalid tool version: {e}"))?;
-    if m.id.is_empty() || !m.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') { return Err("Invalid tool ID".into()); }
+    if !valid_tool_id(&m.id) { return Err("Invalid tool ID".into()); }
     if m.actions.is_empty() { return Err("The tool must define at least one action".into()); }
     if !matches!(m.runtime.kind.as_str(), "python"|"nodejs"|"bash"|"powershell") || m.runtime.source != "system" { return Err("Invalid runtime declaration".into()); }
     let _: node_semver::Range = m.runtime.version.parse().map_err(error)?;
-    if !version_matches("1.0.0", &m.host_api)? { return Err("hostApi is incompatible with execution protocol 1.0.0".into()); }
+    if !version_matches(HOST_API_VERSION, &m.host_api)? {
+        return Err(ImportError::IncompatibleHostApi {
+            name: m.name, version: m.version, required: m.host_api, current: HOST_API_VERSION,
+        });
+    }
+    validate_manifest_entries(dir, &m)?;
+    Ok(m)
+}
+
+fn validate_manifest_entries(dir: &Path, m: &Manifest) -> Result<()> {
     if let Some(platforms) = &m.platforms {
         if platforms.is_empty() { return Err("platforms cannot be empty".into()); }
         for p in platforms { if p.arch.as_ref().is_some_and(|v| v.is_empty()) { return Err("arch cannot be empty".into()); } }
@@ -105,7 +143,7 @@ pub fn read_manifest_for(dir: &Path, locale: &str) -> Result<Manifest> {
         if !dir.join(&d.file).is_file() { return Err(format!("Dependency file does not exist: {0}", d.file)); }
         if let Some(lock) = &d.lockfile { if !dir.join(lock).is_file() { return Err(format!("Lockfile does not exist: {lock}")); } }
     }
-    Ok(m)
+    Ok(())
 }
 fn valid_key(key: &str) -> bool { key.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') }
 fn condition_matches(condition: &Value, fields: &Map<String, Value>, supplied: &Value) -> Result<bool> {
@@ -151,6 +189,14 @@ pub(crate) fn json_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
+pub(crate) fn multi_select(field: &Value) -> bool {
+    field["ui"]["component"] == "select" && field["ui"]["multiple"] == true
+}
+
+pub(crate) fn option_schema(field: &Value) -> &Value {
+    if multi_select(field) { &field["schema"]["items"] } else { &field["schema"] }
+}
+
 fn validate_fields(fields: &Map<String, Value>, shell: bool) -> Result<()> {
     let mut keys = HashSet::new();
     for (key, field) in fields {
@@ -162,11 +208,16 @@ fn validate_fields(fields: &Map<String, Value>, shell: bool) -> Result<()> {
         }
         if field.get("env").is_some() { return Err(format!("Unknown property on {key}")); }
         if let Some(multiple) = field["ui"].get("multiple") {
-            if !multiple.is_boolean() || field["ui"]["component"] != "file" {
-                return Err(format!("{key}: ui.multiple must be a boolean on a file field"));
+            if !multiple.is_boolean() || !matches!(field["ui"]["component"].as_str(), Some("file" | "select")) {
+                return Err(format!("{key}: ui.multiple must be a boolean on a file or select field"));
             }
         }
-        if field["ui"]["multiple"] == true {
+        if multi_select(field) {
+            if field["schema"]["type"] != "array" || !field["schema"]["items"].is_object() ||
+                field["schema"].get("enum").is_some() || field["schema"].get("prefixItems").is_some() {
+                return Err(format!("{key}: multiple select requires an array schema with an items schema"));
+            }
+        } else if field["ui"]["multiple"] == true {
             if field["schema"]["type"] != "array" || field["schema"]["items"]["type"] != "string" {
                 return Err(format!("{key}: multiple files require a string array schema"));
             }
@@ -174,12 +225,18 @@ fn validate_fields(fields: &Map<String, Value>, shell: bool) -> Result<()> {
                 return Err(format!("{key}: multiple files require open mode"));
             }
         }
-        jsonschema::validator_for(field.get("schema").ok_or(format!("Missing schema for {key}"))?).map_err(error)?;
+        let validator = jsonschema::validator_for(field.get("schema").ok_or(format!("Missing schema for {key}"))?).map_err(error)?;
+        if multi_select(field) && field["schema"].get("default").is_some_and(|v| !validator.is_valid(v)) {
+            return Err(format!("{key}: invalid multiple select default"));
+        }
         if let Some(options) = field["ui"].get("options") {
             if field["ui"].get("component").is_some_and(|c| c != "select") {
                 return Err(format!("{key}: ui.options applies only to select"));
             }
-            let choices = field["schema"]["enum"].as_array().ok_or(format!("{key}: ui.options requires schema.enum"))?;
+            let choices = option_schema(field)["enum"].as_array().ok_or_else(|| {
+                if multi_select(field) { format!("{key}: ui.options requires schema.items.enum") }
+                else { format!("{key}: ui.options requires schema.enum") }
+            })?;
             let options = options.as_array().ok_or(format!("{key}: ui.options must be an array"))?;
             let mut seen = Vec::new();
             for option in options {
@@ -187,8 +244,8 @@ fn validate_fields(fields: &Map<String, Value>, shell: bool) -> Result<()> {
                 if option.get("label").is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty())) {
                     return Err(format!("{key}: option label must be a nonempty string"));
                 }
-                if !choices.contains(value) || seen.contains(&value) {
-                    return Err(format!("{key}: option values must be unique members of schema.enum"));
+                if !choices.iter().any(|v| json_equal(v, value)) || seen.iter().any(|&v| json_equal(v, value)) {
+                    return Err(format!("{key}: option values must be unique members of the enum"));
                 }
                 seen.push(value);
             }
@@ -204,6 +261,10 @@ pub fn values(fields: &Map<String, Value>, supplied: &Value, check_required: boo
             if check_required {
                 let validator = jsonschema::validator_for(&field["schema"]).map_err(error)?;
                 if let Err(e) = validator.validate(value) { return Err(format!("{key}: {e}")); }
+                if multi_select(field) && field["required"] == true && value.as_array().is_some_and(Vec::is_empty) {
+                    let visible = field.get("availableWhen").map(|c| condition_matches(c, fields, supplied)).transpose()?.unwrap_or(true);
+                    if visible { return Err(format!("Enter a value for {key}")); }
+                }
                 if let Some(rule) = field.get("path") {
                     let paths: Vec<&Value> = if let Some(items) = value.as_array() { items.iter().collect() } else { vec![value] };
                     for item in paths {
@@ -289,6 +350,34 @@ mod tests {
         assert!(values(fields, &serde_json::json!({"files":[path]}), true).is_ok());
         for input in [serde_json::json!({}), serde_json::json!({"files":[]}), serde_json::json!({"files":[path,"relative.mp3"]}), serde_json::json!({"files":[path,path]}), serde_json::json!({"files":[path,env!("CARGO_MANIFEST_DIR")]}), serde_json::json!({"files":[path, path.join("missing.wav")]})] {
             assert!(values(fields, &input, true).is_err());
+        }
+    }
+    #[test]
+    fn multiple_select_schema_and_values() {
+        use serde_json::json;
+        let mut fields = json!({"formats":{
+            "schema":{"type":"array","items":{"enum":["srt","ass",1,"1"]},"uniqueItems":true,"default":[]},
+            "ui":{"component":"select","multiple":true,"options":[{"value":"srt","label":"SRT"}]}
+        }});
+        assert!(validate_fields(fields.as_object().unwrap(), false).is_ok());
+        assert_eq!(values(fields.as_object().unwrap(), &json!({}), true).unwrap()["formats"], json!([]));
+        let input = json!({"formats":[1,"1","ass"]});
+        assert_eq!(values(fields.as_object().unwrap(), &input, true).unwrap(), input);
+        for invalid in [json!("srt"), json!(["srt","srt"]), json!(["unknown"])] {
+            assert!(values(fields.as_object().unwrap(), &json!({"formats":invalid}), true).is_err());
+        }
+        fields["formats"]["required"] = json!(true);
+        assert!(values(fields.as_object().unwrap(), &json!({}), true).is_err());
+        for change in [
+            json!({"schema":{"type":"string","enum":["srt"]}}),
+            json!({"schema":{"type":"array"}}),
+            json!({"schema":{"type":"array","items":{"enum":["srt"]},"default":["bad"]}}),
+            json!({"ui":{"component":"select","multiple":true,"options":[{"value":"bad"}]}}),
+            json!({"ui":{"component":"directory","multiple":true}}),
+        ] {
+            let mut invalid = fields.clone();
+            invalid["formats"].as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            assert!(validate_fields(invalid.as_object().unwrap(), false).is_err());
         }
     }
     #[test] fn select_option_labels() {

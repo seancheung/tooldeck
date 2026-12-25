@@ -72,6 +72,7 @@ export type SelectProps<T = unknown> = Omit<
     emptyMessage?: React.ReactNode;
     icon?: React.ReactNode;
     clearable?: boolean;
+    clearLabel?: string;
     onClear?: () => void;
     renderOption?: (option: SelectOption<T>) => React.ReactNode;
   };
@@ -90,6 +91,7 @@ export default function Select<T = unknown>({
   className,
   menuClassName,
   clearable,
+  clearLabel = "Clear",
   onClear,
   renderOption,
   ...props
@@ -215,7 +217,7 @@ export default function Select<T = unknown>({
             <span
               role="button"
               tabIndex={-1}
-              aria-label="Clear"
+              aria-label={clearLabel}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();

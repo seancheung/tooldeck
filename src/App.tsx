@@ -14,7 +14,7 @@ import { Button, Input } from './components/controls';
 import { nativeMessage } from './nativeMessages';
 import { LocaleContext, translate, useTranslator } from './i18n';
 import remarkExplicitLinks from './remarkExplicitLinks';
-import { ImportDialog, type ImportResult } from './ImportDialog';
+import { HostApiDialog, ImportDialog, isHostApiMismatch, type HostApiMismatch, type ImportResult } from './ImportDialog';
 import { DeleteToolDialog, type DeleteOptions } from './DeleteToolDialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { SplitWorkspace } from './SplitWorkspace';
@@ -29,7 +29,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
-import { DotsThreeIcon, FunctionIcon, CubeIcon, DesktopIcon, PlugsIcon, MagnifyingGlassIcon, PlusIcon, GearSixIcon, StarIcon, FolderIcon, TerminalIcon, PlayIcon, StopIcon, DownloadSimpleIcon, MinusCircleIcon, TrashIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, WarningCircleIcon, ArrowClockwiseIcon, FileIcon, ArrowSquareOutIcon, BookOpenIcon, PackageIcon, CircleNotchIcon } from '@phosphor-icons/react';
+import { DotsThreeIcon, FunctionIcon, CubeIcon, DesktopIcon, PlugsIcon, MagnifyingGlassIcon, PlusIcon, GearSixIcon, StarIcon, FolderIcon, TerminalIcon, PlayIcon, StopIcon, DownloadSimpleIcon, MinusCircleIcon, BroomIcon, TrashIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, WarningCircleIcon, ArrowClockwiseIcon, FileIcon, ArrowSquareOutIcon, BookOpenIcon, PackageIcon, CircleNotchIcon } from '@phosphor-icons/react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FieldForm, defaults } from './FieldForm';
@@ -91,7 +91,7 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
-  const [pendingImport, setPendingImport] = useState<{ path: string; details: ImportResult }>();
+  const [pendingImport, setPendingImport] = useState<{ path: string; details: ImportResult } | HostApiMismatch>();
   const [dragOver, setDragOver] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
   const importLock = useRef(false);
@@ -124,7 +124,7 @@ export default function App() {
   function resetAction() {
     if (!tool || actionDisabled || hooks.isPending()) return;
     hooks.reset();
-    const next = newForm(defaults(action?.params));
+    const next = newForm(defaults(action?.params), action?.params);
     setForm(next);
     setFormReset(value => value + 1);
     setRuns(current => clearActionRun(current, scope));
@@ -171,12 +171,20 @@ export default function App() {
   useEffect(()=>{ localStorage.setItem('tooldeck:favorites', JSON.stringify(favorites)); },[favorites]);
 
   function cancelImport() { setPendingImport(undefined); importLock.current = false; }
+  function handleImportError(error: unknown) {
+    if (isHostApiMismatch(error)) {
+      setPendingImport(error);
+      return;
+    }
+    cancelImport();
+    setMessage(String(error));
+  }
   async function prepareImport(path: string) {
     if (importLock.current) return;
     if (!path.toLowerCase().endsWith('.zip')) { setMessage(tr("Choose a ZIP tool package.")); return; }
     importLock.current = true; setImporting(true);
     try { const details = await invoke<ImportResult>('import_tool', { path }); setPendingImport({ path, details }); }
-    catch (e) { importLock.current = false; setMessage(String(e)); }
+    catch (e) { handleImportError(e); }
     finally { setImporting(false); }
   }
   async function importZip() {
@@ -185,11 +193,11 @@ export default function App() {
     try { const file = await open({ title: tr("Import tool ZIP"), filters: [{ name: tr("Tool packages"), extensions: ['zip'] }], multiple: false }); if (typeof file === 'string') await prepareImport(file); }
     catch (e) { setMessage(String(e)); }
   }
-  async function confirmImport() {
-    if (!pendingImport || importing) return;
+  async function confirmImport(confirmation: ImportResult) {
+    if (!pendingImport || isHostApiMismatch(pendingImport) || importing) return;
     setImporting(true);
     try {
-      const result = await invoke<ImportResult>('import_tool', { path: pendingImport.path, confirmation: pendingImport.details });
+      const result = await invoke<ImportResult>('import_tool', { path: pendingImport.path, confirmation });
       const imported = await invoke<Tool[]>('list_tools');
       // Reinstalling can change the icon bytes without changing its path or version.
       if (result.versionChange === 'reinstall') {
@@ -203,8 +211,9 @@ export default function App() {
       setTools(imported);
       setSelected(result.id);
       setFormReset(value => value + 1);
-    } catch (e) { setMessage(String(e)); }
-    finally { setImporting(false); cancelImport(); }
+      cancelImport();
+    } catch (e) { handleImportError(e); }
+    finally { setImporting(false); }
   }
   useEffect(() => {
     let disposed = false; let unlisten: (() => void) | undefined;
@@ -241,6 +250,16 @@ export default function App() {
       setRuns(current=>({...current,[runScope]:{...current[runScope],status,ended:completion.receivedAt,message:text,events:appendOutputEvent(current[runScope].events,completion)}}));
     } finally { await refresh(); }
   }
+  async function clearToolLogs(target: Tool) {
+    const { id, name } = target.manifest;
+    if (!await confirm(tr("Clear the run log files for “{name}” only?", { name }), {
+      title: tr("Clear logs"), kind: 'warning', okLabel: tr("Clear"), cancelLabel: tr("Cancel")
+    })) return;
+    try {
+      const count = await invoke<number>('clear_tool_logs', { id });
+      setMessage(tr("Cleared {count} log files", { count }));
+    } catch (e) { setMessage(String(e)); }
+  }
   async function deleteTool(options: DeleteOptions) {
     const tool = deleteTarget;
     if (!tool || deleting || toolRuns[tool.manifest.id]?.status === 'running') return;
@@ -267,7 +286,7 @@ export default function App() {
   return <LocaleContext.Provider value={locale}><div className="app-shell">
     <aside ref={sidebar} className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${dragOver ? 'drop-active' : ''}`}>
       {dragOver && <div className="sidebar-drop-hint">{tr("Drop ZIP to import")}</div>}<div className="brand"><CubeIcon size={36} weight="duotone"/><span>ToolDeck</span><Button type="button" className="sidebar-toggle" title={sidebarCollapsed ? tr("Expand sidebar") : tr("Collapse sidebar")} aria-label={sidebarCollapsed ? tr("Expand sidebar") : tr("Collapse sidebar")} aria-expanded={!sidebarCollapsed} onClick={toggleSidebar}>{sidebarCollapsed ? <CaretRightIcon size={18}/> : <CaretLeftIcon size={18}/>}</Button></div>
-      <div className="search"><Input icon={<MagnifyingGlassIcon size={16}/>} aria-label={tr("Search tools")} placeholder={tr("Search tools")} value={search} onChange={e=>setSearch(e.target.value)}/></div>
+      <div className="search"><Input icon={<MagnifyingGlassIcon size={16}/>} aria-label={tr("Search tools")} placeholder={tr("Search tools")} value={search} onChange={setSearch}/></div>
       <div className="library-groups">{([['favorites',tr("Favorites")],['all',tr("All tools")]] as const).map(([group,label]) => {
         const items = visible.filter(t => group === 'all' || favorites.includes(t.manifest.id));
         const count = tools.filter(t => group === 'all' || favorites.includes(t.manifest.id)).length;
@@ -278,11 +297,15 @@ export default function App() {
       <div className="sidebar-footer"><Button title={tr("Import tool")} aria-label={tr("Import tool")} onClick={importZip} disabled={importing || !!pendingImport}>{importing?<CircleNotchIcon className="spin" size={22}/>:<PlusIcon size={22}/>}<span>{tr("Import tool")}</span></Button><Button title={tr("App settings")} aria-label={tr("App settings")} onClick={()=>setSettingsOpen(true)}><GearSixIcon size={22}/><span>{tr("App settings")}</span></Button></div>
     </aside>
     {deleteTarget && <DeleteToolDialog tool={deleteTarget} busy={deleting} close={()=>setDeleteTarget(undefined)} submit={deleteTool}/>}
-    {pendingImport && <ImportDialog details={pendingImport.details} busy={importing} close={cancelImport} submit={confirmImport}/>}<main className="main">
+    {pendingImport && (isHostApiMismatch(pendingImport)
+      ? <HostApiDialog details={pendingImport} close={cancelImport}/>
+      : <ImportDialog details={pendingImport.details} busy={importing} close={cancelImport} submit={confirmImport}/>)}
+    <main className="main">
       {!tool?<div className="empty-library"><CubeIcon size={64} weight="duotone"/><h1>{loading?tr("Loading…"):tr("No tools")}</h1><Button variant="primary" className="primary" onClick={importZip}><PlusIcon size={20}/>{tr("Import tool")}</Button></div>:<>
         <header className="tool-header"><div className="tool-heading"><ToolIcon key={iconRevisions[tool.manifest.id]} tool={tool} size={42}/><div className="tool-title-content"><h1>{tool.manifest.name}</h1>{tool.manifest.description&&<p className="tool-description">{tool.manifest.description}</p>}<div className="tool-metadata"><span className="text-xs text-content-300">v{tool.manifest.version}</span><Badge variant="secondary">{runtimeLabel[tool.manifest.runtime.kind]}</Badge>{needsInstall&&<Badge variant={tool.installed?"success":"warning"}>{tool.installed?tr("Installed"):tr("Not installed")}</Badge>}{!tool.compatible&&<Badge variant="warning">{tr("Unsupported platform")}</Badge>}</div></div></div><div className="header-actions"><Button className={`icon-button ${favorites.includes(selected)?'favorited':''}`} aria-label={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} title={tr("Add to favorites")} onClick={()=>setFavorites(f=>f.includes(selected)?f.filter(id=>id!==selected):[...f,selected])}><StarIcon weight={favorites.includes(selected)?'fill':'regular'} size={21}/></Button><Button variant="secondary" className="secondary" disabled={busy||!tool.compatible||!needsInstall||tool.installed} onClick={()=>execute('install')}><DownloadSimpleIcon size={17}/>{tr("Install")}</Button>
           <Dropdown key={selected} align="end" items={[
             { key: 'uninstall', label: tr("Uninstall"), icon: <MinusCircleIcon/>, disabled: busy || !needsInstall || !tool.installed, onSelect: () => execute('uninstall') },
+            { key: 'clearLogs', label: tr("Clear logs"), icon: <BroomIcon/>, disabled: busy || hooks.pendingCount > 0, onSelect: () => clearToolLogs(tool) },
             { type: 'separator' },
             { key: 'delete', label: tr("Delete"), icon: <TrashIcon/>, danger: true, disabled: busy, onSelect: () => setDeleteTarget(tool) },
           ]}>
@@ -305,12 +328,25 @@ function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Confi
   const { confirm, confirmationDialog } = useConfirmation();
   const tr = useTranslator();
   const [draft,setDraft]=useState<Config>(config||{dataDir:'',nodePath:'',uvPath:'',locale:'en',showOutputTimestamps:false,allowOverwriteInstall:false}); const [found,setFound]=useState(detection); const [saving,setSaving]=useState(false);
-  const [clearing,setClearing]=useState(false);
+  type Versions = {app: string; hostApi: string};
+  const [versions, setVersions] = useState<Versions>();
+  useEffect(() => {
+    invoke<Versions>('get_versions').then(setVersions).catch(e => error(String(e)));
+  }, [error]);
+  type LogScope = 'app' | 'tools';
+  const [clearScope,setClearScope]=useState<LogScope>();
+  const clearing = clearScope !== undefined;
   const [logMessage,setLogMessage]=useState('');
-  async function clearLogs(){
-    if(!await confirm(tr("Clear all run logs in the current data directory?"), {title:tr("Clear run logs"),kind:'warning',okLabel:tr("Clear"),cancelLabel:tr("Cancel")}))return;
-    setClearing(true);setLogMessage('');
-    try{const count=await invoke<number>('clear_run_logs');setLogMessage(tr("Cleared {count} run logs", { count }));}catch(e){error(String(e));}finally{setClearing(false);}
+  const logLabels = {app: tr("Clear application logs"), tools: tr("Clear all tool logs")};
+  async function clearLogs(scope: LogScope){
+    const message = scope === 'app' ? tr("Clear ToolDeck application logs? Tool logs will be kept.")
+      : tr("Clear logs for all tools, including deleted tools? Application logs will be kept.");
+    if(!await confirm(message, {title:logLabels[scope],kind:'warning',okLabel:tr("Clear"),cancelLabel:tr("Cancel")}))return;
+    setClearScope(scope);setLogMessage('');
+    try {
+      const count = await invoke<number>(scope === 'app' ? 'clear_app_logs' : 'clear_run_logs');
+      setLogMessage(scope === 'app' ? tr("Cleared {count} application log files", { count }) : tr("Cleared {count} tool log files", { count }));
+    } catch(e) {error(String(e));} finally {setClearScope(undefined);}
   }
   type PathSetting = 'nodePath' | 'uvPath' | 'dataDir';
   function updatePath(field: PathSetting, path: string) {
@@ -318,7 +354,12 @@ function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Confi
   }
   async function choose(field:PathSetting){try{const value=await open({directory:field==='dataDir',multiple:false,title:field==='dataDir'?tr("Choose application data directory"):tr("Choose executable")});if(typeof value==='string')updatePath(field, value);}catch(e){error(String(e));}}
   async function submit(){setSaving(true);try{const value=await invoke<Config>('save_config',{config:draft});await saved(value);close();}catch(e){error(String(e));}finally{setSaving(false);}}
-  return <><Dialog closeLabel={tr("Cancel")} open title={tr("App settings")} className="app-dialog dialog-controls" closable={!saving && !clearing} onOpenChange={open=>{if(!open&&!saving&&!clearing)close();}} footer={<><Button variant="secondary" className="secondary" disabled={saving||clearing} onClick={close}>{tr("Cancel")}</Button><Button variant="primary" className="primary compact" onClick={submit} disabled={busy||saving||clearing}>{saving?tr("Saving…"):tr("Save")}</Button></>}><div className="dialog-body"><div className="field"><label htmlFor="display-language">{tr("Display language")}</label><Select<Config['locale']> id="display-language" menuClassName="dialog-controls" className="w-full min-w-0" value={draft.locale} onChange={locale=>setDraft({...draft,locale})} options={[{value:"en",label:"English"},{value:"zh-CN",label:translate("zh-CN", "Simplified Chinese")}]}/></div><h3>{tr("System runtimes")}</h3>
+  return <><Dialog closeLabel={tr("Cancel")} open title={tr("App settings")} className="app-dialog dialog-controls" closable={!saving && !clearing} onOpenChange={open=>{if(!open&&!saving&&!clearing)close();}} footer={<>
+      {versions && <div className="mr-auto flex flex-wrap gap-x-3 self-center select-text text-xs text-content-300">
+        <span>ToolDeck v{versions.app}</span>
+        <span>Host API v{versions.hostApi}</span>
+      </div>}
+      <Button variant="secondary" className="secondary" disabled={saving||clearing} onClick={close}>{tr("Cancel")}</Button><Button variant="primary" className="primary compact" onClick={submit} disabled={busy||saving||clearing}>{saving?tr("Saving…"):tr("Save")}</Button></>}><div className="dialog-body"><div className="field"><label htmlFor="display-language">{tr("Display language")}</label><Select<Config['locale']> id="display-language" menuClassName="dialog-controls" className="w-full min-w-0" value={draft.locale} onChange={locale=>setDraft({...draft,locale})} options={[{value:"en",label:"English"},{value:"zh-CN",label:translate("zh-CN", "Simplified Chinese")}]}/></div><h3>{tr("System runtimes")}</h3>
       {([['nodePath','Node.js',found.node],['uvPath','uv',found.uv]] as const).map(([key,label,detected]) => (
         <div className="field" key={key}>
           <label htmlFor={key}>{label}</label>
@@ -335,15 +376,23 @@ function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Confi
         <Input aria-label={tr("Application data directory")} value={draft.dataDir} readOnly disabled={saving || clearing}/>
         <Button variant="secondary" shape="square" disabled={saving || clearing} title={tr("Choose data directory")} onClick={() => choose('dataDir')}><FolderIcon size={20}/></Button>
       </div>
+      <Button type="button" variant="secondary" className="mt-3" disabled={saving || clearing || !draft.dataDir}
+        onClick={() => invoke('open_target', { target: draft.dataDir }).catch(e => error(String(e)))}>
+        <ArrowSquareOutIcon size={16} aria-hidden="true"/>
+        {navigator.userAgent.includes('Windows') ? tr("Open in File Explorer") : tr("Open in file manager")}
+      </Button>
       <div className="section-divider"/><h3>{tr("Tool package imports")}</h3>
       <Checkbox label={tr("Allow reinstalls and downgrades")} value={draft.allowOverwriteInstall ?? false}
         disabled={saving || clearing} aria-describedby="overwrite-install-hint"
         onChange={allowOverwriteInstall => setDraft(current => ({...current, allowOverwriteInstall}))}/>
       <p className="hint" id="overwrite-install-hint">{tr("When importing a ZIP package, you can install the same or an earlier version of an existing tool.")}</p>
-      <div className="section-divider"/><h3>{tr("Run logs")}</h3>
+      <div className="section-divider"/><h3>{tr("Logs")}</h3>
       <div className="mb-3"><Checkbox label={tr("Show output timestamps")} value={draft.showOutputTimestamps ?? false}
         onChange={showOutputTimestamps => setDraft(current => ({...current, showOutputTimestamps}))}/></div>
-      <Button type="button" variant="secondary" className="secondary" disabled={busy||clearing} onClick={clearLogs}>{clearing?tr("Clearing…"):tr("Clear run logs")}</Button>{logMessage&&<p className="hint">{logMessage}</p>}</div></Dialog>{confirmationDialog}</>;
+      <div className="flex flex-wrap gap-2">{(['app', 'tools'] as const).map(scope =>
+        <Button key={scope} type="button" variant="secondary" className="secondary" disabled={busy||saving||clearing}
+          onClick={()=>clearLogs(scope)}>{clearScope === scope ? tr("Clearing…") : logLabels[scope]}</Button>
+      )}</div>{logMessage&&<p role="status" className="hint">{logMessage}</p>}</div></Dialog>{confirmationDialog}</>;
 }
 
 interface DependencyFile { manager: string; file: string; lockfile?: string; content: string }

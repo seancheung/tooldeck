@@ -15,7 +15,7 @@ Use the sidebar search to find an imported tool. The star in the tool header add
 
 ## Application settings
 
-Open **App settings** from the sidebar. The initial display language follows the system language when supported and otherwise defaults to English. Select English or Simplified Chinese and save to switch. A tool can supply translated field labels, documentation and script output.
+Open **App settings** from the sidebar. The lower left shows the current ToolDeck and Host API versions. Each tool’s **Information** tab lists its supported Host API range. The initial display language follows the system language when supported and otherwise defaults to English. Select English or Simplified Chinese and save to switch. A tool can supply translated field labels, documentation and script output.
 
 Leave the Node.js and uv paths blank for automatic detection. If detection fails, select the executable or use **Detect again** after installing it. For Python tools, also check that a local interpreter satisfies the version range in **Information**. Bash and PowerShell must be available on the system path (`bash` or `pwsh`).
 
@@ -25,12 +25,36 @@ Leave the Node.js and uv paths blank for automatic detection. If detection fails
 
 | Operation | Effect |
 | --- | --- |
-| Upgrade, reinstall or downgrade a tool package | After confirmation, ToolDeck replaces the tool files and keeps settings and persistent data. Changes to the runtime or dependencies may require reinstalling the environment. |
+| Upgrade, reinstall or downgrade a tool package | After confirmation, ToolDeck replaces the tool files and keeps settings, persistent data and logs. Changes to the runtime or dependencies may require reinstalling the environment. |
 | Uninstall | Removes the installed environment. Scripts, settings and persistent data remain available for a later installation. |
-| Delete | Removes the tool, its scripts and environment. Tool settings are retained by default and restored on a later import. Select **Tool settings** to delete them. Optionally select **Run data** (sessions, history and caches) and **Run logs for this tool** to delete them too. Unchecked items are retained; files saved to user-selected locations are unaffected. |
+| Delete | Removes the tool's scripts and environment. Select **Tool settings**, **Run data** (sessions, history and caches) or **Run logs for this tool** to delete them too. All three are kept by default. Files saved to user-selected locations are unaffected. |
+
+If you kept the tool's settings, **Restore previous settings** is checked by default when you reimport a tool with the same ID. Uncheck it to use defaults and discard the saved settings after a successful import. If you cancel or the import fails, the settings stay intact. The tool automatically reuses retained run data. The settings choice does not affect run data or logs.
 
 ## Find outputs and logs
 
-The **Application data directory** contains `tools/<id>/` for installed tool files, `data/<id>/` for persistent script data and `logs/` for run records. Changing this setting switches libraries; existing files stay in the old directory. To return to the previous library, select its directory again.
+Each tool has a directory under `tools/<id>/` in the **Application data directory**. Its `.tooldeck/` directory holds the following items.
 
-Find generated files at the destination chosen for the action. Each run also has a temporary directory that ToolDeck cleans up when the run ends. **Clear run logs** removes saved run records and keeps generated files.
+| Path relative to the tool directory | Contents |
+| --- | --- |
+| `.tooldeck/data/` | Persistent run data, including sessions, history and caches |
+| `.tooldeck/settings.json` | Saved tool settings |
+| `.tooldeck/logs/` | Tool run logs |
+
+Retained items stay in place when you delete the tool. Changing the application data directory switches libraries and leaves existing files in place. To return to a library, select its directory again.
+
+In **App settings**, select **Open in File Explorer** on Windows or **Open in file manager** on other platforms under **Application data directory**. This opens the displayed folder even before you save a new selection. Log cleanup uses the saved data directory.
+
+Application and tool logs use the local date and roll over at midnight.
+
+- **Application logs** in `logs/YYYY-MM-DD.log` include a timestamp, level (INFO, WARN or ERROR), module and event. They cover startup and exit, configuration changes, imports, runtimes, job outcomes and errors. The first write each day removes application logs older than 30 days.
+- **Tool logs** in `tools/<id>/.tooldeck/logs/YYYY-MM-DD.log` contain one JSON event per line, including script output. Use `runId` to distinguish runs and find the corresponding application log entries. Tool logs are exempt from the 30-day cleanup.
+
+### Clear logs
+
+- To clear one tool's logs, open its **…** menu in the upper right, choose **Clear logs** and confirm. Wait for any active job on that tool to finish first. When deleting a tool, you can also select **Run logs for this tool**.
+- In **App settings** under **Logs**, choose **Clear application logs** to delete only application logs. Choose **Clear all tool logs** to delete logs for all tools, including deleted tools.
+
+Cleanup removes only files named `YYYY-MM-DD.log` with a valid date directly in each selected log directory. Other files and subdirectories remain untouched. The result shows the number of files deleted.
+
+Find generated files at the destination chosen for the action. Clearing logs keeps these files. Each run also has a temporary directory that ToolDeck cleans up when the run ends.

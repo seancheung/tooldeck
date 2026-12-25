@@ -9,13 +9,14 @@ struct WindowState {
     maximized: bool,
 }
 
-pub fn setup(app: &tauri::App) -> tauri::Result<()> {
+pub fn setup(app: &tauri::App, config: &crate::model::Config) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("main") else { return Ok(()); };
     let path = app.path().app_config_dir()?.join("window-state.json");
-    let mut saved = std::fs::read(&path).ok()
+    let saved = std::fs::read(&path).ok()
         .and_then(|bytes| serde_json::from_slice::<WindowState>(&bytes).ok())
-        .filter(|state| state.width.is_finite() && state.height.is_finite() && state.width > 0.0 && state.height > 0.0)
-        .unwrap_or(WindowState { width: 1440.0, height: 1024.0, maximized: false });
+        .filter(|state| state.width.is_finite() && state.height.is_finite() && state.width > 0.0 && state.height > 0.0);
+    if saved.is_none() && path.exists() { crate::app_log::warn(config, "window", "Could not restore window size"); }
+    let mut saved = saved.unwrap_or(WindowState { width: 1440.0, height: 1024.0, maximized: false });
     saved.width = saved.width.max(1040.0);
     saved.height = saved.height.max(720.0);
     window.set_size(tauri::LogicalSize::new(saved.width, saved.height))?;
@@ -39,6 +40,9 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         }
         if matches!(event, WindowEvent::CloseRequested { .. }) {
             if let Err(error) = crate::model::write_json(&path, &*state) {
+                if let Ok(config) = handle.state::<crate::AppState>().config() {
+                    crate::app_log::warn(&config, "window", "Could not save window size");
+                }
                 eprintln!("Could not save window size: {error}");
             }
         }

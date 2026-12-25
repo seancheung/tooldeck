@@ -3,7 +3,7 @@ id: org.tooldeck.node-form-controls
 name: 表单控件示例
 version: "1.0.0"
 description: 在同一个操作中体验所有表单控件，运行后查看传入的参数。
-hostApi: "^1.0.0"
+hostApi: "^1.1.0"
 runtime:
   kind: nodejs
   version: ">=22.0.0"
@@ -37,6 +37,17 @@ actions:
           options:
             - {value: quick, label: 快速}
             - {value: full, label: 完整}
+      formats:
+        schema: {type: array, items: {type: string, enum: [srt, ass, pgs]}, default: [], uniqueItems: true}
+        ui:
+          component: select
+          multiple: true
+          label: 字幕类型
+          placeholder: 全部类型
+          options:
+            - {value: srt, label: SRT}
+            - {value: ass, label: ASS}
+            - {value: pgs, label: PGS}
       tags:
         schema: {type: array, items: {type: string}, default: [示例]}
         ui: {component: tags, label: 标签, description: 输入 JSON 字符串数组。}

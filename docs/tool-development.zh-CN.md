@@ -71,7 +71,7 @@ def main(ctx):
 | `version` | 是 | 工具自身的 SemVer 版本字符串，例如 `"1.2.0"`。 |
 | `description` | 否 | 工具名称下方的简短说明，支持多语言文本。 |
 | `icon` | 否 | 包内图片的相对路径；缺省时界面使用工具名称的首字符。 |
-| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `1.0.0`。 |
+| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `1.1.0`。 |
 | `platforms` | 否 | 非空的平台对象列表，声明操作系统和架构，见下文。 |
 | `runtime` | 是 | 包含 `kind`、`version`（范围）和 `source` 的对象。 |
 | `dependencies` | 否 | 对应运行时的包管理器及依赖文件。 |
@@ -121,7 +121,7 @@ def main(ctx):
 | `schema.items`、`minItems`、`maxItems`、`uniqueItems` | 定义数组元素、数量和唯一性。对象使用 `properties`、属性名数组 `required` 及 `additionalProperties`。 |
 | `required` | 字段级布尔值，默认 false，只检查是否提供。若要求非空字符串或非空数组，还应加 `minLength: 1` 或 `minItems: 1`。显式 null 按 schema 校验。 |
 | `secret` | 布尔值，默认 false。配合密码框遮蔽输入值，并提供显示或隐藏按钮。 |
-| `ui` | 控制展示，包括 `component`、`label`、`description`（悬停标签时显示）、`placeholder`。选择器还可配置 `mode`、`multiple`、`filters`，下拉框可配置 `options`。 |
+| `ui` | 控制展示，包括 `component`、`label`、`description`（显示在控件下方）、`placeholder`。选择器还可配置 `mode`、`multiple`、`filters`，下拉框可配置 `options` 和 `multiple`。 |
 | `path` | 指定 `kind: file` 或 `directory`，可选填 `mustExist`（默认 false）。已存在的路径必须符合指定类型。路径数组会逐项校验。 |
 | `availableWhen` | 仅用于操作参数，读取同一操作内的其他字段；字段缺失时使用其默认值。 |
 
@@ -133,7 +133,8 @@ def main(ctx):
 | `textarea` | 多行字符串，保留输入的文字和换行，适合提示词或备注。 |
 | `number` | 数值输入。整数使用 `type: integer`，允许小数使用 `number`。清空后移除该输入值。 |
 | `checkbox` | 布尔开关。如果脚本要求未操作时也收到明确的 false，请设置 `default: false`。 |
-| `select` | 按 `schema.enum` 的顺序显示选项。`ui.options` 可为枚举 `value` 指定显示用的 `label`，同一个值只可配置一次。脚本收到原始 JSON 类型的值。 |
+| `select` | 按 `schema.enum` 的顺序显示选项，`ui.placeholder` 仅在未选择时显示。`ui.options` 可为每个枚举值指定一个标签。脚本收到原始 JSON 值。非必填且无默认选项时可清空，清空后不提交该字段。 |
+| `select` 配合 `multiple: true` | 需要 `hostApi: "^1.1.0"`。使用 `type: array`，在 `schema.items.enum` 中声明选项。`ui.options` 可为每一项设置标签。脚本按选择顺序收到原始值数组。必填或有非空默认选择时至少保留一项。其他情况可清空，提交 `[]`。 |
 | `tags` | 字符串数组，元素声明为 `items: {type: string}`。在多行编辑框中输入 JSON 数组，例如 `["draft", "review"]`。 |
 | `file` | 单路径字符串，支持手动输入或浏览。`mode: open` 选择输入文件，`save` 打开保存对话框。保存时，若文件名没有扩展名，会补上首个筛选器的首个后缀。 |
 | `file` 配合 `multiple: true` | 仅支持 open 模式。再次选择会追加路径、去重并保留选择顺序，列表中的文件可逐个移除。 |
@@ -145,7 +146,7 @@ def main(ctx):
 
 ### 文件选择与条件字段
 
-在 `ui` 下按需设置标签、说明和占位文字。可选控件为 `text`、`textarea`、`number`、`checkbox`、`select`、`tags`、`file`、`directory`、`password`。下面三个字段可以直接放在一个操作的 `params` 下：
+在 `ui` 下按需设置标签、说明和占位文字。可选控件为 `text`、`textarea`、`number`、`checkbox`、`select`、`tags`、`file`、`directory`、`password`。以下示例可直接放在一个操作的 `params` 下。
 
 ~~~yaml
 sources:
@@ -163,13 +164,26 @@ mode:
     component: select
     options:
       - { value: encode, label: { en: Re-encode, zh-CN: 重新编码 } }
+formats:
+  schema:
+    type: array
+    items: { type: string, enum: [srt, ass, pgs] }
+    uniqueItems: true
+    default: []
+  ui:
+    component: select
+    multiple: true
+    options:
+      - { value: srt, label: SRT }
+      - { value: ass, label: ASS }
+      - { value: pgs, label: PGS }
 quality:
   required: true
   availableWhen: { op: eq, key: mode, value: encode }
   schema: { type: integer, minimum: 0, maximum: 51 }
 ~~~
 
-- 文件和目录选择器返回绝对路径。读取输入用 `mode: open`，支持拖放。工具要写入的文件或目录用 `mode: save`，包括同时存放输入和结果的已有目录。用户通过浏览按钮选择这些位置。多选需要在 open 模式的 file 控件上开启，并将字段声明为字符串数组。后缀筛选填写不带点的扩展名。用 `path.kind` 和 `mustExist` 校验所选路径，由脚本决定如何创建或覆盖产物。
+- 文件和目录选择器返回绝对路径。`ui.mode` 默认为 `open`，支持拖放。工具要写入的文件或目录用 `mode: save`，包括同时存放输入和结果的已有目录。用户通过浏览按钮选择这些位置。文件多选需要在 open 模式的 file 控件上开启，并将字段声明为字符串数组。后缀筛选填写不带点的扩展名。`path.kind` 和 `path.mustExist` 只用于校验所选路径，不影响选择器模式。脚本决定如何创建或覆盖产物。
 - select 提交原始枚举值，选项标签仅控制显示。操作参数的 `availableWhen` 可读取同一操作的其他参数。隐藏字段按非必填处理；已提供的值仍会经过校验，也可能传入脚本。
 - 比较运算支持 `eq`、`not`、`gt`、`gte`、`lt`、`lte`。`{op: 'null', key: x}` 判断字段缺失或为 null，`notNull` 与其相反，`empty` 同时匹配缺失、null 和空字符串。复合条件使用 `{op: and, cond: [...]}` 或 `or`，支持嵌套。
 
@@ -195,7 +209,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 | 分类 | 属性 | 类型 | 含义 |
 | --- | --- | --- | --- |
-| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | 宿主 API 版本，当前为 `1.0.0`。 |
+| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | 宿主 API 版本，当前为 `1.1.0`。 |
 | 调用身份 | [`ctx.runId`](#ctx-property-runId) | 字符串 | 本次调用的 ID；hook 有独立的运行 ID。 |
 | 调用身份 | [`ctx.toolId`](#ctx-property-toolId) | 字符串 | 清单声明的工具 ID。 |
 | 调用身份 | [`ctx.toolVersion`](#ctx-property-toolVersion) | 字符串 | 清单声明的工具版本。 |
@@ -246,7 +260,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 ### `ctx.apiVersion`
 
-执行协议版本，当前为 `1.0.0`。它与工具包的 `version` 不同；清单的 `hostApi` 声明兼容的协议范围。
+执行协议版本，当前为 `1.1.0`。它与工具包的 `version` 不同；清单的 `hostApi` 声明兼容的协议范围。
 
 <a id="ctx-property-runId"></a>
 
@@ -282,7 +296,9 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 ### `ctx.paths.data`
 
-工具的持久数据目录，用于会话、缓存和其他跨调用状态。用户指定的最终产物位置仍应从操作参数读取。
+工具的持久数据目录位于 `tools/<id>/.tooldeck/data/`。ToolDeck 在执行操作或 hook 前创建该目录。Python 和 Node.js 通过 `ctx.paths.data` 访问，Bash 和 PowerShell 通过 `TOOLDECK_DATA_DIR` 访问。请使用宿主提供的路径保存会话、缓存和其他跨调用状态。用户指定的最终产物位置应从操作参数获取。
+
+升级、覆盖安装、降级和卸载环境都会保留运行数据。删除工具时，用户可以单独勾选删除运行数据。重新导入同一 ID 的工具后，保留的数据直接可用，与是否恢复工具设置无关。
 
 <a id="ctx-property-paths-temp"></a>
 
@@ -406,6 +422,8 @@ Python 和 Node.js 的 hook 可以调用 `ctx.updateParams(patch)`。补丁的�
 
 若选项在运行时才能确定，声明 `ui.component: select` 和基础 schema，例如 `{type: string}`。若同时声明了 `schema.enum`，动态选项只能是它的子集。旧选中值不在新列表中时，须在同一个补丁里选定新值或提供 `unset: true`。正式运行前，宿主会再次按当前选项校验提交值。若显隐完全取决于其他参数的值，优先使用 `availableWhen`。
 
+多选下拉的动态选项按 `schema.items` 校验，例如 `{type: array, items: {type: string}, default: []}`。如果声明了 `schema.items.enum`，动态选项须为其子集。替换选项时，已有选择必须全部有效，否则在同一补丁中提交新的 `value` 数组或使用 `unset: true`。
+
 ~~~js
 ctx.updateParams({
   sourceFile: {
@@ -510,7 +528,7 @@ hooks:
 
 在本次应用会话内，切换操作或工具会保留每个操作的表单和最近一次运行输出。点击“重置”会恢复当前操作在清单中声明的默认值、移除动态表单修改，并清空该操作的运行和 hook 输出，不影响其他操作。重置会取消该操作尚未完成的 hook 并忽略迟到的回复；手动重置完成后会触发 `actionReset`，传入恢复默认值后的表单；不会触发 `paramsChange`、`actionOpen` 或 `actionClose`。工具有任务运行时不可重置。重置不会删除工具生成的文件或磁盘日志。
 
-日志、普通输出、表格和完成提示按前端接收顺序统一排列，并显示接收时间；同一毫秒内仍保持先后顺序。hook 与正式操作的输出不再固定分组。进度条、链接单独展示；折叠区位于首次出现的位置，后续片段追加到该区。
+前端按接收顺序混排 hook 与正式操作的日志、普通输出、表格和完成提示，并显示接收时间。同一毫秒内收到的消息也保持先后顺序。进度条和链接单独展示。折叠区保留在首次出现的位置，后续片段追加到该区。
 
 <a id="localization"></a>
 
@@ -528,4 +546,16 @@ docs:
   - { id: guide, locale: zh-CN, title: 使用说明, path: README.zh.md }
 ~~~
 
-发布前，将 ZIP 导入 ToolDeck，安装环境并逐个运行操作。验证遗漏必填项时的提示、两种显示语言和实际产物位置。发布更新时，在旧版本上导入更高版本验证升级流程。[应用使用说明](user-guide.zh-CN.md)介绍了导入和升级的具体步骤。
+### ZIP 导入过滤规则
+
+首次导入、重新导入、升级、覆盖安装和降级时，ToolDeck 会在读取清单之前跳过以下内容。规则适用于 ZIP 内的每一层，名称匹配不区分大小写。被忽略目录中的所有内容都会跳过。
+
+| 类型 | 忽略规则 |
+| --- | --- |
+| 文件和目录 | 所有名称以点号开头的条目，包括 `.tooldeck/`、`.git/`、`.venv/`、`.env` 和 `.npmrc` |
+| 目录 | `node_modules/`、`tests/`、`__pycache__/`、`__MACOSX/` |
+| 文件 | `Thumbs.db`、`desktop.ini` |
+
+请勿将入口脚本、图标、文档或运行所需资源放在被忽略的路径中。请在清单中声明依赖。打包前主动排除 `.tooldeck/` 和密钥文件，避免将本地设置、运行数据和日志随 ZIP 分发。导入过滤不会修改原始 ZIP，也不会用包内文件覆盖本地保留的设置、运行数据和日志。
+
+发布前，将 ZIP 导入 ToolDeck，安装环境并逐个运行操作。验证遗漏必填项时的提示、两种显示语言和实际产物位置。发布更新时，验证升级流程并确认本地数据得到保留。[应用使用说明](user-guide.zh-CN.md)介绍了导入和升级的具体步骤。
