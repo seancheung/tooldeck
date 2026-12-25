@@ -39,14 +39,48 @@ test('field titles are non-interactive and preserve names and descriptions for a
   }
 });
 
-test('empty matches missing, null and empty strings after resolving defaults', () => {
+test('availableWhen visibility agrees with host validation for typed JSON values', () => {
+  const cases = JSON.parse(fs.readFileSync('tests/fixtures/available-when.json', 'utf8'));
+  for (const {condition, show, hide} of cases) {
+    const fields = {
+      input: {schema:{}, ui:{component:'json'}},
+      note: {required:true, schema:{type:'string'}, availableWhen:condition}
+    };
+    for (const [expected, inputs] of [[true, show], [false, hide]]) {
+      for (const values of inputs) {
+        const html = renderToStaticMarkup(React.createElement(FieldForm, {fields, values, onChange() {}}));
+        assert.equal(html.includes('id="field-note"'), expected, JSON.stringify({condition, values}));
+      }
+    }
+  }
+});
+
+test('multi-select conditions use defaults, cleared selections and any selection order', () => {
+  const fields = {
+    outputFormat: {schema:{type:'array', items:{enum:['srt','ass','vtt']}, default:[]}, ui:{component:'select', multiple:true}},
+    keepPosition: {schema:{type:'boolean'}, availableWhen:{op:'or', cond:[
+      {op:'empty', key:'outputFormat'}, {op:'includes', key:'outputFormat', value:'ass'}
+    ]}}
+  };
+  const visible = values => renderToStaticMarkup(React.createElement(FieldForm, {fields, values, onChange() {}})).includes('id="field-keepPosition"');
+  assert.equal(visible({}), true);
+  for (const outputFormat of [[], ['ass'], ['srt','ass'], ['ass','srt'], ['vtt','ass']]) {
+    assert.equal(visible({outputFormat}), true);
+  }
+  for (const outputFormat of [['srt'], ['vtt'], ['srt','vtt']]) assert.equal(visible({outputFormat}), false);
+  fields.outputFormat.schema.default = ['srt'];
+  assert.equal(visible({}), false);
+  assert.equal(visible({outputFormat:[]}), true);
+});
+
+test('empty matches missing, null, empty strings and empty arrays after resolving defaults', () => {
   const fields = {
     name: { schema: { type: 'string' } },
     note: { schema: { type: 'string' }, availableWhen: { op: 'empty', key: 'name' } }
   };
   const visible = values => renderToStaticMarkup(React.createElement(FieldForm, { fields, values, onChange() {} })).includes('id="field-note"');
   assert.equal(visible({}), true);
-  for (const name of [null, '']) assert.equal(visible({ name }), true);
+  for (const name of [null, '', []]) assert.equal(visible({ name }), true);
   for (const name of [' ', 'text', 0, false]) assert.equal(visible({ name }), false);
   fields.name.schema.default = 'default';
   assert.equal(visible({}), false);

@@ -1,0 +1,62 @@
+[
+  {
+    "condition": {"op":"empty","key":"input"},
+    "show": [{}, {"input":null}, {"input":""}, {"input":[]}],
+    "hide": [{"input":" "}, {"input":false}, {"input":0}, {"input":{}}, {"input":[null]}]
+  },
+  {
+    "condition": {"op":"notEmpty","key":"input"},
+    "show": [{"input":" "}, {"input":0}, {"input":false}, {"input":[""]}],
+    "hide": [{}, {"input":null}, {"input":""}, {"input":[]}]
+  },
+  {
+    "condition": {"op":"in","key":"input","value":["mp4","mkv",1,null,["srt","ass"]]},
+    "show": [{"input":"mp4"}, {"input":1.0}, {"input":null}, {"input":["srt","ass"]}],
+    "hide": [{}, {"input":"1"}, {"input":"MP4"}, {"input":["mp4"]}, {"input":["ass","srt"]}]
+  },
+  {
+    "condition": {"op":"notIn","key":"input","value":["mp4","mkv"]},
+    "show": [{}, {"input":null}, {"input":"avi"}],
+    "hide": [{"input":"mp4"}, {"input":"mkv"}]
+  },
+  {
+    "condition": {"op":"includes","key":"input","value":{"id":1,"opts":[true,"b"]}},
+    "show": [{"input":[0,{"opts":[true,"b"],"id":1.0}]}],
+    "hide": [{}, {"input":null}, {"input":[]}, {"input":[{"id":"1","opts":[true,"b"]}]}]
+  },
+  {
+    "condition": {"op":"notIncludes","key":"input","value":"ass"},
+    "show": [{}, {"input":null}, {"input":"ass"}, {"input":[]}, {"input":["srt"]}],
+    "hide": [{"input":["ass"]}, {"input":["srt","ass"]}]
+  },
+  {
+    "condition": {"op":"includesAny","key":"input","value":["ass",1]},
+    "show": [{"input":["srt","ass"]}, {"input":[1]}],
+    "hide": [{}, {"input":"ass"}, {"input":[]}, {"input":["srt","1"]}]
+  },
+  {
+    "condition": {"op":"includesAll","key":"input","value":["ass","srt"]},
+    "show": [{"input":["srt","ass"]}, {"input":["ass","vtt","srt"]}],
+    "hide": [{}, {"input":null}, {"input":[]}, {"input":["srt","vtt"]}]
+  },
+  {
+    "condition": {"op":"includesAny","key":"input","value":[]},
+    "show": [],
+    "hide": [{}, {"input":[]}, {"input":["srt"]}]
+  },
+  {
+    "condition": {"op":"includesAll","key":"input","value":[]},
+    "show": [{"input":[]}, {"input":["srt"]}],
+    "hide": [{}, {"input":null}, {"input":"srt"}]
+  },
+  {
+    "condition": {"op":"eq","key":"input","value":["srt","ass"]},
+    "show": [{"input":["srt","ass"]}],
+    "hide": [{"input":["ass","srt"]}, {"input":["srt"]}]
+  },
+  {
+    "condition": {"op":"not","key":"input","value":["srt","ass"]},
+    "show": [{"input":["ass","srt"]}, {"input":["srt"]}],
+    "hide": [{"input":["srt","ass"]}]
+  }
+]

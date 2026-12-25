@@ -44,6 +44,7 @@
   "Condition is missing key": "条件缺少 key",
   "Unknown parameter {0}": "未知参数 {0}",
   "Comparison is missing value": "比较条件缺少 value",
+  "Condition {0} requires an array value": "条件运算符 {0} 的 value 必须是数组",
   "Numeric comparisons require a numeric value": "数值比较的 value 必须是数字",
   "Unknown condition operator {0}": "未知条件运算符 {0}",
   "Invalid field key: {0}": "字段 key 无效: {0}",

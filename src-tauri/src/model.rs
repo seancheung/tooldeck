@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::{BTreeMap, HashSet}, ffi::OsString, fs, path::{Path, PathBuf}};
 
-pub const HOST_API_VERSION: &str = "1.2.0";
+pub const HOST_API_VERSION: &str = "1.3.0";
 
 pub type Result<T> = std::result::Result<T, String>;
 pub fn error(e: impl std::fmt::Display) -> String { e.to_string() }
@@ -275,15 +275,37 @@ fn condition_matches(condition: &Value, fields: &Map<String, Value>, supplied: &
     let key = condition["key"].as_str().ok_or("Condition is missing key")?;
     let field = fields.get(key).ok_or_else(|| format!("Unknown parameter {key}"))?;
     let actual = supplied.get(key).or_else(|| field["schema"].get("default"));
+    let expected_list = || condition["value"].as_array()
+        .ok_or_else(|| format!("Condition {op} requires an array value"));
+    let includes = |item: &Value| actual.and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|v| json_equal(v, item)));
     match op {
         "null" => Ok(actual.is_none_or(Value::is_null)),
         "notNull" => Ok(actual.is_some_and(|v| !v.is_null())),
-        "empty" => Ok(actual.is_none_or(|v| v.is_null() || v.as_str() == Some(""))),
+        "empty" | "notEmpty" => {
+            let empty = actual.is_none_or(|v| v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(Vec::is_empty));
+            Ok(if op == "empty" { empty } else { !empty })
+        }
         "eq" | "not" => {
             let expected = condition.get("value").ok_or("Comparison is missing value")?;
             // JSON numbers have one type in the form, including nested values.
             let equal = actual.is_some_and(|v| json_equal(v, expected));
             Ok(if op == "eq" { equal } else { !equal })
+        }
+        "in" | "notIn" => {
+            let choices = expected_list()?;
+            let found = actual.is_some_and(|v| choices.iter().any(|item| json_equal(v, item)));
+            Ok(if op == "in" { found } else { !found })
+        }
+        "includes" | "notIncludes" => {
+            let expected = condition.get("value").ok_or("Comparison is missing value")?;
+            let found = includes(expected);
+            Ok(if op == "includes" { found } else { !found })
+        }
+        "includesAny" => Ok(expected_list()?.iter().any(includes)),
+        "includesAll" => {
+            let expected = expected_list()?;
+            Ok(actual.is_some_and(Value::is_array) && expected.iter().all(includes))
         }
         "gt" | "gte" | "lt" | "lte" => {
             let expected = condition["value"].as_f64().ok_or("Numeric comparisons require a numeric value")?;
@@ -461,14 +483,57 @@ mod tests {
         let mut fields = json!({"name":{"schema":{}}, "note":{"required":true,"schema":{"type":"string"},
             "availableWhen":{"op":"empty","key":"name"}}});
         assert!(validate_fields(fields.as_object().unwrap(), false).is_ok());
-        for input in [json!({}), json!({"name":null}), json!({"name":""})] {
+        for input in [json!({}), json!({"name":null}), json!({"name":""}), json!({"name":[]})] {
             assert!(values(fields.as_object().unwrap(), &input, true).is_err());
         }
-        for name in [json!(" "), json!("text"), json!(0), json!(false), json!([])] {
+        for name in [json!(" "), json!("text"), json!(0), json!(false), json!([null])] {
             assert!(values(fields.as_object().unwrap(), &json!({"name":name}), true).is_ok());
         }
         fields["name"]["schema"]["default"] = json!("default");
         assert!(values(fields.as_object().unwrap(), &json!({}), true).is_ok());
+    }
+
+    #[test]
+    fn typed_conditions_agree_with_form_visibility() {
+        use serde_json::json;
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../tests/fixtures/available-when.json")).unwrap();
+        for case in cases {
+            let condition = &case["condition"];
+            let fields = json!({
+                "input":{"schema":{}},
+                "note":{"schema":{"type":"string"},"required":true,"availableWhen":condition}
+            });
+            let fields = fields.as_object().unwrap();
+            validate_fields(fields, false).unwrap();
+            for (key, visible) in [("show", true), ("hide", false)] {
+                for input in case[key].as_array().unwrap() {
+                    let error = values(fields, input, true).err();
+                    assert_eq!(error.as_deref(), visible.then_some("Enter a value for note"), "{condition} with {input}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn list_operators_validate_operands_even_in_unused_branches() {
+        use serde_json::json;
+        let mut fields = json!({
+            "formats":{"schema":{"type":"array","items":{"type":"string"},"default":[]}},
+            "note":{"schema":{},"availableWhen":{"op":"or","cond":[{"op":"empty","key":"formats"},null]}}
+        });
+        for op in ["in", "notIn", "includesAny", "includesAll", "includes", "notIncludes"] {
+            let mut condition = json!({"op":op,"key":"formats"});
+            fields["note"]["availableWhen"]["cond"][1] = condition.clone();
+            assert!(validate_fields(fields.as_object().unwrap(), false).is_err(), "{op}");
+            condition["value"] = json!("ass");
+            fields["note"]["availableWhen"]["cond"][1] = condition;
+            let result = validate_fields(fields.as_object().unwrap(), false);
+            if matches!(op, "includes" | "notIncludes") {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err(), format!("Invalid availableWhen on note: Condition {op} requires an array value"));
+            }
+        }
     }
 
     #[test] fn conditional_required() {

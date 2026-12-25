@@ -692,7 +692,7 @@ fn action_hooks_require_local_parameters_and_a_valid_declaration() {
     let (config, id) = fixture("node-example");
     let dir = storage::tool_dir(&config, &id).unwrap();
     let manifest = manifest_data(&dir).unwrap();
-    assert_eq!(HOST_API_VERSION, "1.2.0");
+    assert!(version_matches("1.2.0", manifest["hostApi"].as_str().unwrap()).unwrap());
     assert!(!version_matches("1.1.0", manifest["hostApi"].as_str().unwrap()).unwrap());
     assert!(serde_json::to_value(read_manifest(&dir).unwrap()).unwrap().get("hooks").is_none());
     let mut invalid = manifest.clone();
@@ -897,6 +897,32 @@ fn multi_select_requires_host_api_1_1() {
     assert_eq!(values(&effective, &json!({}), true).unwrap()["formats"], json!([]));
     let params = json!({"formats":["pgs","srt"]});
     assert_eq!(values(&effective, &params, true).unwrap()["formats"], params["formats"]);
+}
+
+#[test]
+fn list_conditions_on_host_api_1_3_control_required_fields() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/node-form-controls");
+    let mut raw = manifest_data(&dir).unwrap();
+    raw["hostApi"] = json!("^1.3.0");
+    raw["actions"]["preview"]["params"]["position"] = json!({
+        "required":true, "schema":{"type":"string"},
+        "availableWhen":{"op":"or","cond":[
+            {"op":"empty","key":"formats"},
+            {"op":"includes","key":"formats","value":"ass"}
+        ]}
+    });
+    let manifest = parse_import_manifest(raw, "en").unwrap();
+    validate_manifest_entries(&dir, &manifest).unwrap();
+    assert!(!version_matches("1.2.0", &manifest.host_api).unwrap());
+    assert!(version_matches("1.3.0", &manifest.host_api).unwrap());
+    let fields = manifest.actions["preview"]["params"].as_object().unwrap();
+    let fields = crate::param_patch::form_fields(fields, &json!({})).unwrap();
+    for params in [json!({}), json!({"formats":[]}), json!({"formats":["ass","srt"]}), json!({"formats":["pgs","ass"]})] {
+        assert_eq!(values(&fields, &params, true).unwrap_err(), "Enter a value for position");
+    }
+    for formats in [json!(["srt"]), json!(["pgs"]), json!(["srt","pgs"])] {
+        assert!(values(&fields, &json!({"formats":formats}), true).is_ok());
+    }
 }
 
 #[test]

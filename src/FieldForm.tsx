@@ -14,6 +14,9 @@ import type { Condition, Field, Json } from './types';
 export function defaults(fields: Record<string, Field> = {}) {
   return Object.fromEntries(Object.entries(fields).filter(([, f]) => f.schema.default !== undefined).map(([k, f]) => [k, f.schema.default])) as Record<string, Json>;
 }
+function contains(items: Json | undefined, value: Json | undefined): boolean {
+  return Array.isArray(items) && items.some(item => equal(item, value));
+}
 function matches(condition: Condition, fields: Record<string, Field>, values: Record<string, Json>): boolean {
   if ('cond' in condition) {
     const children = condition.cond;
@@ -21,13 +24,23 @@ function matches(condition: Condition, fields: Record<string, Field>, values: Re
       ? children.every(child => matches(child, fields, values))
       : children.some(child => matches(child, fields, values));
   }
-  const actual = Object.hasOwn(values, condition.key) ? values[condition.key] : fields[condition.key]?.schema.default;
+  const actual: Json | undefined = Object.hasOwn(values, condition.key) ? values[condition.key] : fields[condition.key]?.schema.default;
   switch (condition.op) {
     case 'null': return actual == null;
     case 'notNull': return actual != null;
-    case 'empty': return actual == null || actual === '';
+    case 'empty':
+    case 'notEmpty': {
+      const empty = actual == null || actual === '' || (Array.isArray(actual) && actual.length === 0);
+      return condition.op === 'empty' ? empty : !empty;
+    }
     case 'eq': return equal(actual, condition.value);
     case 'not': return !equal(actual, condition.value);
+    case 'in': return contains(condition.value, actual);
+    case 'notIn': return !contains(condition.value, actual);
+    case 'includes': return contains(actual, condition.value);
+    case 'notIncludes': return !contains(actual, condition.value);
+    case 'includesAny': return condition.value.some(item => contains(actual, item));
+    case 'includesAll': return Array.isArray(actual) && condition.value.every(item => contains(actual, item));
     case 'gt': return typeof actual === 'number' && actual > condition.value;
     case 'gte': return typeof actual === 'number' && actual >= condition.value;
     case 'lt': return typeof actual === 'number' && actual < condition.value;

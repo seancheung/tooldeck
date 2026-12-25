@@ -71,7 +71,7 @@ Zip the two files with `manifest.yaml` at the archive root. Import the ZIP, inst
 | `version` | Yes | Tool release as a SemVer string, e.g. `"1.2.0"`. |
 | `description` | No | Summary shown under the tool name; accepts translated text. |
 | `icon` | No | Relative image path inside the package; otherwise the UI uses the tool initial. |
-| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.2.0`. |
+| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.3.0`. |
 | `platforms` | No | Nonempty list of OS/architecture objects. See below. |
 | `runtime` | Yes | One object with `kind`, `version` (range) and `source`. |
 | `dependencies` | No | Package manager and dependency files for the chosen runtime. |
@@ -183,11 +183,39 @@ quality:
   required: true
   availableWhen: { op: eq, key: mode, value: encode }
   schema: { type: integer, minimum: 0, maximum: 51 }
+keepPosition:
+  availableWhen:
+    op: or
+    cond:
+      - { op: empty, key: formats }
+      - { op: includes, key: formats, value: ass }
+  schema: { type: boolean, default: true }
+  ui: { component: checkbox, label: { en: Keep position, zh-CN: 保留字幕位置 } }
 ~~~
 
 - File and directory pickers return absolute paths. The default `ui.mode` is `open`, which accepts drag and drop. Use `mode: save` for a file or directory the tool writes to, including an existing directory that also supplies input. Users select these destinations with the browse button. Selecting multiple files requires a file picker in open mode and an array of strings. Filter extensions omit the leading dot. The `path.kind` and `path.mustExist` rules validate the selected paths without changing the picker mode. The script decides whether to create or overwrite outputs.
 - A select submits the original enum value. Option labels affect display only. An action parameter's `availableWhen` reads other parameters from the same action. Hidden parameters are optional; supplied values still undergo validation and can reach the script.
-- Compare with `eq`, `not`, `gt`, `gte`, `lt` or `lte`. Use `{op: 'null', key: x}` for missing or null, `notNull` for the inverse, and `empty` for missing, null or the empty string. Combine conditions using `{op: and, cond: [...]}` or `or`; nesting is supported.
+
+### Conditional visibility with `availableWhen`
+
+Use `hostApi: "^1.3.0"` for the list operators, `notEmpty`, or when relying on `empty` matching `[]`. In the example above, the script treats no selection as all formats. The form shows `keepPosition` when the selection is empty or includes `ass`, in any order.
+
+Each condition reads the parameter named by `key`. A missing parameter uses its schema default if defined. An explicit `null` or `[]` takes precedence over the default.
+
+| Operator | Match | Example |
+|---|---|---|
+| `eq`, `not` | Equal or unequal to the entire value. Array order matters. | `{op: eq, key: formats, value: [srt]}` |
+| `gt`, `gte`, `lt`, `lte` | Numeric comparison. Both operands must be numbers. | `{op: gte, key: quality, value: 20}` |
+| `null`, `notNull` | Missing or null, or the inverse. Quote `'null'` in YAML. | `{op: 'null', key: sources}` |
+| `empty`, `notEmpty` | Missing, null, `""` or `[]`, or the inverse. Whitespace, `0` and `false` count as values. | `{op: notEmpty, key: sources}` |
+| `in`, `notIn` | The whole field value matches one of the entries in the supplied array, or the inverse. | `{op: in, key: mode, value: [copy, encode]}` |
+| `includes`, `notIncludes` | The field array contains the specified item, or the inverse. | `{op: includes, key: formats, value: ass}` |
+| `includesAny` | The field array contains at least one item from the supplied array. | `{op: includesAny, key: formats, value: [srt, ass]}` |
+| `includesAll` | The field array contains every item from the supplied array, in any order. Extra items are allowed. | `{op: includesAll, key: formats, value: [srt, ass]}` |
+
+Membership uses the same JSON equality as `eq`. For instance, `1` and `"1"` are distinct. `in`, `notIn`, `includesAny` and `includesAll` require an array in `value`. The three positive `includes` operators return false for a missing field or a non-array. For an array field and `value: []`, `includesAny` is false and `includesAll` is true.
+
+Combine conditions using `{op: and, cond: [...]}` or `{op: or, cond: [...]}`. Each entry in `cond` can itself be a compound condition.
 
 <a id="execution"></a>
 
@@ -211,7 +239,7 @@ Python and Node.js actions and hooks receive the following context. Python uses 
 
 | Category | Property | Type | Meaning |
 | --- | --- | --- | --- |
-| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.2.0`. |
+| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.3.0`. |
 | Invocation identity | [`ctx.runId`](#ctx-property-runId) | string | ID of this invocation; hooks have their own run IDs. |
 | Invocation identity | [`ctx.toolId`](#ctx-property-toolId) | string | Tool ID from the manifest. |
 | Invocation identity | [`ctx.toolVersion`](#ctx-property-toolVersion) | string | Tool version from the manifest. |
@@ -262,7 +290,7 @@ Current application language, `en` or `zh-CN`. Use it to choose script output, c
 
 ### `ctx.apiVersion`
 
-Execution protocol version, currently `1.2.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
+Execution protocol version, currently `1.3.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
 
 <a id="ctx-property-runId"></a>
 
