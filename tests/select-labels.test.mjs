@@ -71,6 +71,11 @@ test('multi-select conditions use defaults, cleared selections and any selection
   fields.outputFormat.schema.default = ['srt'];
   assert.equal(visible({}), false);
   assert.equal(visible({outputFormat:[]}), true);
+  fields.keepPosition.availableWhen = {op:'not', cond:fields.keepPosition.availableWhen};
+  assert.equal(visible({}), true);
+  assert.equal(visible({outputFormat:[]}), false);
+  assert.equal(visible({outputFormat:['ass','srt']}), false);
+  assert.equal(visible({outputFormat:['vtt','srt']}), true);
 });
 
 test('empty matches missing, null, empty strings and empty arrays after resolving defaults', () => {
@@ -379,6 +384,8 @@ test('manual integrity results separate added files from failed checks and offer
 test('native diagnostics preserve argument order and literal argument text', () => {
   const catalog = JSON.parse(fs.readFileSync('src/locales/native.zh-CN.json', 'utf8'));
   const { nativeMessage } = loadComponent('src/nativeMessages.ts', { './locales/native.zh-CN.json': catalog });
+  assert.match(nativeMessage('zh-CN', 'Invalid availableWhen on codec: not requires a single condition object in cond. Use ne for inequality.'),
+    /codec.*单个条件对象.*使用 ne/);
   const english = 'Cannot import v1.0 over v2.0. Choose a higher version or enable “Allow reinstalls and downgrades” in App settings.';
   assert.equal(nativeMessage('en', english), english);
   assert.equal(nativeMessage('zh-CN', english), '当前版本为 v2.0，无法导入 v1.0。请选择更高版本，或在应用设置中开启“允许覆盖安装”。');

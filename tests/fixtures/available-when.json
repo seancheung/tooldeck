@@ -55,8 +55,29 @@
     "hide": [{"input":["ass","srt"]}, {"input":["srt"]}]
   },
   {
-    "condition": {"op":"not","key":"input","value":["srt","ass"]},
-    "show": [{"input":["ass","srt"]}, {"input":["srt"]}],
+    "condition": {"op":"ne","key":"input","value":["srt","ass"]},
+    "show": [{}, {"input":null}, {"input":["ass","srt"]}, {"input":["srt"]}],
     "hide": [{"input":["srt","ass"]}]
+  },
+  {
+    "condition": {"op":"not","cond":{"op":"or","cond":[
+      {"op":"empty","key":"input"},
+      {"op":"includes","key":"input","value":"ass"}
+    ]}},
+    "show": [{"input":["srt"]}, {"input":["vtt","srt"]}],
+    "hide": [{}, {"input":[]}, {"input":["ass"]}, {"input":["srt","ass"]}, {"input":["ass","srt"]}]
+  },
+  {
+    "condition": {"op":"and","cond":[
+      {"op":"ne","key":"input","value":"webm"},
+      {"op":"not","cond":{"op":"empty","key":"input"}}
+    ]},
+    "show": [{"input":"mp4"}, {"input":"mkv"}],
+    "hide": [{}, {"input":""}, {"input":"webm"}]
+  },
+  {
+    "condition": {"op":"not","cond":{"op":"not","cond":{"op":"eq","key":"input","value":1}}},
+    "show": [{"input":1.0}],
+    "hide": [{}, {"input":false}, {"input":"1"}]
   }
 ]

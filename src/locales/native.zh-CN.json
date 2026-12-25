@@ -40,6 +40,7 @@
   "Dependency file does not exist: {0}": "依赖文件不存在: {0}",
   "Lockfile does not exist: {0}": "锁文件不存在: {0}",
   "Condition is missing op": "条件缺少 op",
+  "not requires a single condition object in cond. Use ne for inequality.": "not 的 cond 必须是单个条件对象。比较两个值是否不相等时请使用 ne。",
   "Compound conditions require a cond array": "复合条件需要 cond 数组",
   "Condition is missing key": "条件缺少 key",
   "Unknown parameter {0}": "未知参数 {0}",

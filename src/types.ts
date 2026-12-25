@@ -1,9 +1,10 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Condition =
-  | { op: 'eq' | 'not' | 'includes' | 'notIncludes'; key: string; value: Json }
+  | { op: 'eq' | 'ne' | 'includes' | 'notIncludes'; key: string; value: Json }
   | { op: 'in' | 'notIn' | 'includesAny' | 'includesAll'; key: string; value: Json[] }
   | { op: 'null' | 'notNull' | 'empty' | 'notEmpty'; key: string }
   | { op: 'gt' | 'gte' | 'lt' | 'lte'; key: string; value: number }
+  | { op: 'not'; cond: Condition }
   | { op: 'and' | 'or'; cond: Condition[] };
 export interface Field { visible?: boolean; revision?: number; availableWhen?: Condition; required?: boolean; secret?: boolean; schema: Record<string, any>; ui?: { label?: string; description?: string; placeholder?: string; component?: string; mode?: string; multiple?: boolean; options?: { value: Json; label: string }[]; filters?: { name: string; extensions: string[] }[] }; path?: { kind: string; mustExist?: boolean } }
 export interface HookHandler { entry: string }

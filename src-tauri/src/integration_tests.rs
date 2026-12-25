@@ -926,6 +926,34 @@ fn list_conditions_on_host_api_1_3_control_required_fields() {
 }
 
 #[test]
+fn negation_and_inequality_on_host_api_1_3_1() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/node-form-controls");
+    let mut raw = manifest_data(&dir).unwrap();
+    raw["hostApi"] = json!("^1.3.1");
+    raw["actions"]["preview"]["params"]["note"] = serde_yaml::from_str::<Value>(r#"
+schema: { type: string }
+required: true
+availableWhen:
+  op: not
+  cond:
+    op: or
+    cond:
+      - { op: empty, key: formats }
+      - { op: includes, key: formats, value: ass }
+      - { op: ne, key: mode, value: quick }
+"#).unwrap();
+    let manifest = parse_import_manifest(raw, "en").unwrap();
+    validate_manifest_entries(&dir, &manifest).unwrap();
+    assert!(!version_matches("1.3.0", &manifest.host_api).unwrap());
+    assert!(version_matches("1.3.1", &manifest.host_api).unwrap());
+    let fields = manifest.actions["preview"]["params"].as_object().unwrap();
+    assert!(values(fields, &json!({}), true).is_ok());
+    assert!(values(fields, &json!({"formats":["srt","ass"]}), true).is_ok());
+    assert!(values(fields, &json!({"formats":["srt"],"mode":"full"}), true).is_ok());
+    assert_eq!(values(fields, &json!({"formats":["srt"]}), true).unwrap_err(), "Enter a value for note");
+}
+
+#[test]
 fn platform_and_arch_optional() {
     let dir=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/node-example");
     let mut m=read_manifest(&dir).unwrap(); assert!(compatible(&m));

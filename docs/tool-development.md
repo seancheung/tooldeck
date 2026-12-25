@@ -71,7 +71,7 @@ Zip the two files with `manifest.yaml` at the archive root. Import the ZIP, inst
 | `version` | Yes | Tool release as a SemVer string, e.g. `"1.2.0"`. |
 | `description` | No | Summary shown under the tool name; accepts translated text. |
 | `icon` | No | Relative image path inside the package; otherwise the UI uses the tool initial. |
-| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.3.0`. |
+| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.3.1`. |
 | `platforms` | No | Nonempty list of OS/architecture objects. See below. |
 | `runtime` | Yes | One object with `kind`, `version` (range) and `source`. |
 | `dependencies` | No | Package manager and dependency files for the chosen runtime. |
@@ -198,13 +198,14 @@ keepPosition:
 
 ### Conditional visibility with `availableWhen`
 
-Use `hostApi: "^1.3.0"` for the list operators, `notEmpty`, or when relying on `empty` matching `[]`. In the example above, the script treats no selection as all formats. The form shows `keepPosition` when the selection is empty or includes `ass`, in any order.
+Use `hostApi: "^1.3.1"` for `ne` or `not`. List operators, `notEmpty` and matching `[]` with `empty` require Host API 1.3.0 or later. In the example above, the script treats no selection as all formats. The form shows `keepPosition` when the selection is empty or includes `ass`, in any order.
 
-Each condition reads the parameter named by `key`. A missing parameter uses its schema default if defined. An explicit `null` or `[]` takes precedence over the default.
+Field comparisons read the parameter named by `key`. A missing parameter uses its schema default if defined. An explicit `null` or `[]` takes precedence over the default.
 
 | Operator | Match | Example |
 |---|---|---|
-| `eq`, `not` | Equal or unequal to the entire value. Array order matters. | `{op: eq, key: formats, value: [srt]}` |
+| `eq`, `ne` | Equal or unequal to the entire value. Array order matters. | `{op: ne, key: mode, value: copy}` |
+| `not` | Negates the result of one condition. | `{op: not, cond: {op: empty, key: formats}}` |
 | `gt`, `gte`, `lt`, `lte` | Numeric comparison. Both operands must be numbers. | `{op: gte, key: quality, value: 20}` |
 | `null`, `notNull` | Missing or null, or the inverse. Quote `'null'` in YAML. | `{op: 'null', key: sources}` |
 | `empty`, `notEmpty` | Missing, null, `""` or `[]`, or the inverse. Whitespace, `0` and `false` count as values. | `{op: notEmpty, key: sources}` |
@@ -215,7 +216,19 @@ Each condition reads the parameter named by `key`. A missing parameter uses its 
 
 Membership uses the same JSON equality as `eq`. For instance, `1` and `"1"` are distinct. `in`, `notIn`, `includesAny` and `includesAll` require an array in `value`. The three positive `includes` operators return false for a missing field or a non-array. For an array field and `value: []`, `includesAny` is false and `includesAll` is true.
 
-Combine conditions using `{op: and, cond: [...]}` or `{op: or, cond: [...]}`. Each entry in `cond` can itself be a compound condition.
+**Migrating from Host API 1.3.0 or earlier.** Change `{op: not, key: mode, value: copy}` to `{op: ne, key: mode, value: copy}`. The comparison keeps its original meaning.
+
+`and` and `or` take an array of conditions in `cond`. The `not` operator takes a single condition object in `cond`, with no `key` or `value` on the outer operator. These operators can nest. The following condition reverses the example above and shows a field only when at least one format is selected and ASS is absent.
+
+~~~yaml
+availableWhen:
+  op: not
+  cond:
+    op: or
+    cond:
+      - { op: empty, key: formats }
+      - { op: includes, key: formats, value: ass }
+~~~
 
 <a id="execution"></a>
 
@@ -239,7 +252,7 @@ Python and Node.js actions and hooks receive the following context. Python uses 
 
 | Category | Property | Type | Meaning |
 | --- | --- | --- | --- |
-| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.3.0`. |
+| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.3.1`. |
 | Invocation identity | [`ctx.runId`](#ctx-property-runId) | string | ID of this invocation; hooks have their own run IDs. |
 | Invocation identity | [`ctx.toolId`](#ctx-property-toolId) | string | Tool ID from the manifest. |
 | Invocation identity | [`ctx.toolVersion`](#ctx-property-toolVersion) | string | Tool version from the manifest. |
@@ -290,7 +303,7 @@ Current application language, `en` or `zh-CN`. Use it to choose script output, c
 
 ### `ctx.apiVersion`
 
-Execution protocol version, currently `1.3.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
+Execution protocol version, currently `1.3.1`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
 
 <a id="ctx-property-runId"></a>
 

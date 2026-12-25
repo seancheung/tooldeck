@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::{BTreeMap, HashSet}, ffi::OsString, fs, path::{Path, PathBuf}};
 
-pub const HOST_API_VERSION: &str = "1.3.0";
+pub const HOST_API_VERSION: &str = "1.3.1";
 
 pub type Result<T> = std::result::Result<T, String>;
 pub fn error(e: impl std::fmt::Display) -> String { e.to_string() }
@@ -263,6 +263,12 @@ pub fn validate_manifest_entries(dir: &Path, m: &Manifest) -> Result<()> {
 fn valid_key(key: &str) -> bool { key.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') }
 fn condition_matches(condition: &Value, fields: &Map<String, Value>, supplied: &Value) -> Result<bool> {
     let op = condition["op"].as_str().ok_or("Condition is missing op")?;
+    if op == "not" {
+        if !condition["cond"].is_object() || condition.get("key").is_some() || condition.get("value").is_some() {
+            return Err("not requires a single condition object in cond. Use ne for inequality.".into());
+        }
+        return Ok(!condition_matches(&condition["cond"], fields, supplied)?);
+    }
     if matches!(op, "and" | "or") {
         let children = condition["cond"].as_array().ok_or("Compound conditions require a cond array")?;
         let mut result = op == "and";
@@ -286,7 +292,7 @@ fn condition_matches(condition: &Value, fields: &Map<String, Value>, supplied: &
             let empty = actual.is_none_or(|v| v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(Vec::is_empty));
             Ok(if op == "empty" { empty } else { !empty })
         }
-        "eq" | "not" => {
+        "eq" | "ne" => {
             let expected = condition.get("value").ok_or("Comparison is missing value")?;
             // JSON numbers have one type in the form, including nested values.
             let equal = actual.is_some_and(|v| json_equal(v, expected));
@@ -536,11 +542,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn not_requires_one_valid_condition_and_propagates_child_errors() {
+        use serde_json::json;
+        let mut fields = json!({"mode":{"schema":{}}, "note":{"schema":{}}});
+        for condition in [
+            json!({"op":"not"}), json!({"op":"not","key":"mode","value":"basic"}),
+            json!({"op":"not","cond":null}), json!({"op":"not","cond":false}),
+            json!({"op":"not","cond":[{"op":"empty","key":"mode"}]}),
+            json!({"op":"not","key":"mode","cond":{"op":"empty","key":"mode"}}),
+        ] {
+            fields["note"]["availableWhen"] = condition;
+            let err = validate_fields(fields.as_object().unwrap(), false).unwrap_err();
+            assert!(err.contains("single condition object") && err.contains("ne for inequality"), "{err}");
+        }
+        for (child, reason) in [
+            (json!({}), "Condition is missing op"),
+            (json!({"op":"ne","key":"mode"}), "Comparison is missing value"),
+            (json!({"op":"empty","key":"missing"}), "Unknown parameter missing"),
+            (json!({"op":"or","cond":[{"op":"empty","key":"mode"},{"op":"in","key":"mode","value":1}]}),
+             "Condition in requires an array value"),
+        ] {
+            fields["note"]["availableWhen"] = json!({"op":"not","cond":child});
+            assert_eq!(validate_fields(fields.as_object().unwrap(), false).unwrap_err(),
+                       format!("Invalid availableWhen on note: {reason}"));
+        }
+    }
+
     #[test] fn conditional_required() {
         use serde_json::json;
         let fields = json!({
             "name":{"required":true,"schema":{"type":"string","minLength":1},"availableWhen":{"op":"and","cond":[
-                {"op":"not","key":"mode","value":"basic"},
+                {"op":"ne","key":"mode","value":"basic"},
                 {"op":"or","cond":[{"op":"gte","key":"count","value":2},{"op":"null","key":"count"}]}
             ]}},
             "mode":{"schema":{"type":"string","default":"basic"}},

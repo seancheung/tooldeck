@@ -71,7 +71,7 @@ def main(ctx):
 | `version` | 是 | 工具自身的 SemVer 版本字符串，例如 `"1.2.0"`。 |
 | `description` | 否 | 工具名称下方的简短说明，支持多语言文本。 |
 | `icon` | 否 | 包内图片的相对路径；缺省时界面使用工具名称的首字符。 |
-| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `1.3.0`。 |
+| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `1.3.1`。 |
 | `platforms` | 否 | 非空的平台对象列表，声明操作系统和架构，见下文。 |
 | `runtime` | 是 | 包含 `kind`、`version`（范围）和 `source` 的对象。 |
 | `dependencies` | 否 | 对应运行时的包管理器及依赖文件。 |
@@ -198,13 +198,14 @@ keepPosition:
 
 ### 使用 `availableWhen` 控制字段显隐
 
-使用列表运算符、`notEmpty` 或依赖 `empty` 匹配空数组时，请声明 `hostApi: "^1.3.0"`。上例中，脚本约定未选择时处理全部格式。因此，留空或选中 ASS 时都会显示「保留字幕位置」，选择顺序不影响结果。
+使用 `ne` 或 `not` 时，请声明 `hostApi: "^1.3.1"`。列表运算符、`notEmpty` 和用 `empty` 判断空数组需要 Host API 1.3.0 及以上版本。上例中，脚本约定未选择时处理全部格式。因此，留空或选中 ASS 时都会显示「保留字幕位置」，选择顺序不影响结果。
 
-每个条件读取 `key` 指定的参数。字段缺失时使用其 schema 默认值。显式传入的 `null` 或 `[]` 会优先于默认值。
+字段比较读取 `key` 指定的参数。字段缺失时使用其 schema 默认值。显式传入的 `null` 或 `[]` 会优先于默认值。
 
 | 运算符 | 匹配规则 | 示例 |
 |---|---|---|
-| `eq`、`not` | 比较完整值是否相等或不相等。数组顺序会影响结果。 | `{op: eq, key: formats, value: [srt]}` |
+| `eq`、`ne` | 比较完整值是否相等或不相等。数组顺序会影响结果。 | `{op: ne, key: mode, value: copy}` |
+| `not` | 对单个子条件的结果取反。 | `{op: not, cond: {op: empty, key: formats}}` |
 | `gt`、`gte`、`lt`、`lte` | 比较两个数字的大小。 | `{op: gte, key: quality, value: 20}` |
 | `null`、`notNull` | `null` 匹配缺失或 null，`notNull` 取反。YAML 中的运算符 `'null'` 要加引号。 | `{op: 'null', key: sources}` |
 | `empty`、`notEmpty` | `empty` 匹配缺失、null、`""` 或 `[]`，`notEmpty` 取反。空格、`0` 和 `false` 都算有值。 | `{op: notEmpty, key: sources}` |
@@ -215,7 +216,19 @@ keepPosition:
 
 成员匹配沿用 `eq` 的 JSON 比较规则，数字 `1` 和字符串 `"1"` 不相等。`in`、`notIn`、`includesAny` 和 `includesAll` 的 `value` 必须是数组。字段缺失或类型不是数组时，`includes`、`includesAny` 和 `includesAll` 均返回假。对于数组字段，条件中写 `value: []` 时，`includesAny` 返回假，`includesAll` 返回真。
 
-使用 `{op: and, cond: [...]}` 表示所有条件成立，使用 `{op: or, cond: [...]}` 表示任一条件成立。`cond` 中可以继续嵌套复合条件。
+**从 Host API 1.3.0 或更早版本迁移时**，将原来的 `{op: not, key: mode, value: copy}` 改为 `{op: ne, key: mode, value: copy}`，不等比较的含义保持不变。
+
+`and` 和 `or` 的 `cond` 接受条件数组，分别表示所有条件成立和任一条件成立。`not` 的 `cond` 接受单个条件对象，外层不写 `key` 或 `value`。这三种运算符可以嵌套。下面的条件将上例的判断结果取反，只有已选择至少一种格式且没有选中 ASS 时才显示字段。
+
+~~~yaml
+availableWhen:
+  op: not
+  cond:
+    op: or
+    cond:
+      - { op: empty, key: formats }
+      - { op: includes, key: formats, value: ass }
+~~~
 
 <a id="execution"></a>
 
@@ -239,7 +252,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 | 分类 | 属性 | 类型 | 含义 |
 | --- | --- | --- | --- |
-| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | Host API 版本，当前为 `1.3.0`。 |
+| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | Host API 版本，当前为 `1.3.1`。 |
 | 调用身份 | [`ctx.runId`](#ctx-property-runId) | 字符串 | 本次调用的 ID；hook 有独立的运行 ID。 |
 | 调用身份 | [`ctx.toolId`](#ctx-property-toolId) | 字符串 | 清单声明的工具 ID。 |
 | 调用身份 | [`ctx.toolVersion`](#ctx-property-toolVersion) | 字符串 | 清单声明的工具版本。 |
@@ -290,7 +303,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 ### `ctx.apiVersion`
 
-执行协议版本，当前为 `1.3.0`。工具包的 `version` 独立管理，清单的 `hostApi` 声明兼容的协议范围。
+执行协议版本，当前为 `1.3.1`。工具包的 `version` 独立管理，清单的 `hostApi` 声明兼容的协议范围。
 
 <a id="ctx-property-runId"></a>
 

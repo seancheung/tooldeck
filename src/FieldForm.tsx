@@ -18,11 +18,10 @@ function contains(items: Json | undefined, value: Json | undefined): boolean {
   return Array.isArray(items) && items.some(item => equal(item, value));
 }
 function matches(condition: Condition, fields: Record<string, Field>, values: Record<string, Json>): boolean {
-  if ('cond' in condition) {
-    const children = condition.cond;
-    return condition.op === 'and'
-      ? children.every(child => matches(child, fields, values))
-      : children.some(child => matches(child, fields, values));
+  switch (condition.op) {
+    case 'not': return !matches(condition.cond, fields, values);
+    case 'and': return condition.cond.every(child => matches(child, fields, values));
+    case 'or': return condition.cond.some(child => matches(child, fields, values));
   }
   const actual: Json | undefined = Object.hasOwn(values, condition.key) ? values[condition.key] : fields[condition.key]?.schema.default;
   switch (condition.op) {
@@ -34,7 +33,7 @@ function matches(condition: Condition, fields: Record<string, Field>, values: Re
       return condition.op === 'empty' ? empty : !empty;
     }
     case 'eq': return equal(actual, condition.value);
-    case 'not': return !equal(actual, condition.value);
+    case 'ne': return !equal(actual, condition.value);
     case 'in': return contains(condition.value, actual);
     case 'notIn': return !contains(condition.value, actual);
     case 'includes': return contains(actual, condition.value);
