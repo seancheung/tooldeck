@@ -499,7 +499,7 @@ fn manifest_references_override_custom_filters_but_not_system_exclusions() {
     let archive = Path::new(&config.data_dir).join("protected.zip");
     let path = archive.to_str().unwrap();
     let manifest = json!({
-        "manifestVersion":1, "id":id, "name":"Demo", "version":"2.0.0", "hostApi":"^1.2.0",
+        "manifestVersion":1, "id":id, "name":"Demo", "version":"2.0.0", "hostApi":"^0.1.0",
         "icon":"assets/logo.png",
         "runtime":{"kind":"nodejs", "version":">=22", "source":"system"},
         "dependencies":{"manager":"npm", "file":"package.json", "lockfile":"package-lock.json"},
@@ -688,17 +688,10 @@ async fn delete_tool_respects_data_and_log_choices() {
 }
 
 #[test]
-fn action_hooks_require_local_parameters_and_a_valid_declaration() {
+fn action_hooks_require_local_parameters() {
     let (config, id) = fixture("node-example");
     let dir = storage::tool_dir(&config, &id).unwrap();
-    let manifest = manifest_data(&dir).unwrap();
-    assert!(version_matches("1.2.0", manifest["hostApi"].as_str().unwrap()).unwrap());
-    assert!(!version_matches("1.1.0", manifest["hostApi"].as_str().unwrap()).unwrap());
-    assert!(serde_json::to_value(read_manifest(&dir).unwrap()).unwrap().get("hooks").is_none());
-    let mut invalid = manifest.clone();
-    invalid["hooks"] = json!({"open":{"event":"open","entry":"lifecycle.mjs"}});
-    assert!(parse_import_manifest(invalid, "en").is_err());
-    let mut invalid = manifest;
+    let mut invalid = manifest_data(&dir).unwrap();
     // 'folder' is valid on inspectFolder only.
     invalid["actions"]["write"]["onParamsChange"][0]["paramKeys"] = json!(["folder"]);
     fs::write(dir.join("manifest.yaml"), serde_yaml::to_string(&invalid).unwrap()).unwrap();
@@ -729,7 +722,7 @@ async fn hook_dispatch_uses_the_selected_actions_event_and_unfiltered_index() {
         ("preview", change(0)), ("write", change(0)), ("write", change(3)),
         ("write", json!({"event":"open","hookIndex":1})),
         ("write", json!({"event":"onOpen","hookIndex":0})),
-        ("write", json!({"event":"open","hookId":"onOpen"})),
+        ("write", json!({"event":"open"})),
         ("table", json!({"event":"open","hookIndex":0})),
     ] {
         assert!(runner::job(&app,&config,&id,"blocked","hook",Some(action),params,flag()).await.is_err());
@@ -886,12 +879,20 @@ async fn cancellation_and_timeout() {
 }
 
 #[test]
-fn multi_select_requires_host_api_1_1() {
+fn example_manifests_declare_the_supported_host_api_range() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    for entry in fs::read_dir(examples).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.join("manifest.yaml").is_file() { continue; }
+        let manifest = read_manifest(&dir).unwrap();
+        assert_eq!(manifest.host_api, "^0.1.0", "{}", manifest.id);
+    }
+}
+
+#[test]
+fn multi_select_preserves_empty_and_ordered_values() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/node-form-controls");
     let manifest = read_manifest(&dir).unwrap();
-    assert!(version_matches(HOST_API_VERSION, "^1.0.0").unwrap());
-    assert!(!version_matches("1.0.0", &manifest.host_api).unwrap());
-    assert!(version_matches("1.1.0", &manifest.host_api).unwrap());
     let fields = manifest.actions["preview"]["params"].as_object().unwrap();
     let effective = crate::param_patch::form_fields(fields, &json!({})).unwrap();
     assert_eq!(values(&effective, &json!({}), true).unwrap()["formats"], json!([]));
@@ -900,10 +901,9 @@ fn multi_select_requires_host_api_1_1() {
 }
 
 #[test]
-fn list_conditions_on_host_api_1_3_control_required_fields() {
+fn list_conditions_control_required_fields() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/node-form-controls");
     let mut raw = manifest_data(&dir).unwrap();
-    raw["hostApi"] = json!("^1.3.0");
     raw["actions"]["preview"]["params"]["position"] = json!({
         "required":true, "schema":{"type":"string"},
         "availableWhen":{"op":"or","cond":[
@@ -913,8 +913,6 @@ fn list_conditions_on_host_api_1_3_control_required_fields() {
     });
     let manifest = parse_import_manifest(raw, "en").unwrap();
     validate_manifest_entries(&dir, &manifest).unwrap();
-    assert!(!version_matches("1.2.0", &manifest.host_api).unwrap());
-    assert!(version_matches("1.3.0", &manifest.host_api).unwrap());
     let fields = manifest.actions["preview"]["params"].as_object().unwrap();
     let fields = crate::param_patch::form_fields(fields, &json!({})).unwrap();
     for params in [json!({}), json!({"formats":[]}), json!({"formats":["ass","srt"]}), json!({"formats":["pgs","ass"]})] {
@@ -926,10 +924,9 @@ fn list_conditions_on_host_api_1_3_control_required_fields() {
 }
 
 #[test]
-fn negation_and_inequality_on_host_api_1_3_1() {
+fn negation_and_inequality_control_required_fields() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/node-form-controls");
     let mut raw = manifest_data(&dir).unwrap();
-    raw["hostApi"] = json!("^1.3.1");
     raw["actions"]["preview"]["params"]["note"] = serde_yaml::from_str::<Value>(r#"
 schema: { type: string }
 required: true
@@ -944,8 +941,6 @@ availableWhen:
 "#).unwrap();
     let manifest = parse_import_manifest(raw, "en").unwrap();
     validate_manifest_entries(&dir, &manifest).unwrap();
-    assert!(!version_matches("1.3.0", &manifest.host_api).unwrap());
-    assert!(version_matches("1.3.1", &manifest.host_api).unwrap());
     let fields = manifest.actions["preview"]["params"].as_object().unwrap();
     assert!(values(fields, &json!({}), true).is_ok());
     assert!(values(fields, &json!({"formats":["srt","ass"]}), true).is_ok());

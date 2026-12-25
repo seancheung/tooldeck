@@ -3,7 +3,7 @@ id: org.tooldeck.python-example
 name: { en: Python Example, zh-CN: Python 示例 }
 version: "1.0.0"
 description: { en: Preview a greeting or save it to a file., zh-CN: 预览问候语，或保存到指定文件。 }
-hostApi: "^1.0.0"
+hostApi: "^0.1.0"
 
 # platforms 省略：不限制平台或架构。
 runtime:

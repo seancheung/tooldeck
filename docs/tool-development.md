@@ -33,7 +33,7 @@ manifestVersion: 1
 id: org.example.greeting
 name: { en: Greeting, zh-CN: 问候 }
 version: "1.0.0"
-hostApi: "^1.0.0"
+hostApi: "^0.1.0"
 runtime: { kind: python, version: ">=3.10.0 <4.0.0", source: system }
 actions:
   greet:
@@ -71,7 +71,7 @@ Zip the two files with `manifest.yaml` at the archive root. Import the ZIP, inst
 | `version` | Yes | Tool release as a SemVer string, e.g. `"1.2.0"`. |
 | `description` | No | Summary shown under the tool name; accepts translated text. |
 | `icon` | No | Relative image path inside the package; otherwise the UI uses the tool initial. |
-| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.3.1`. |
+| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `0.1.0`. |
 | `platforms` | No | Nonempty list of OS/architecture objects. See below. |
 | `runtime` | Yes | One object with `kind`, `version` (range) and `source`. |
 | `dependencies` | No | Package manager and dependency files for the chosen runtime. |
@@ -93,7 +93,7 @@ Each action declares a package-relative `entry`. Give it a display `name`, an op
 | `entry` | Yes | Bundled entry file; each action uses a distinct file and may import shared code. |
 | `description` | No | Action description; supports locale maps. |
 | `params` | No | This action’s input field map; see form declarations. |
-| `onParamsChange`, `onOpen`, `onClose`, `onReset` | No | Each field is a nonempty array of [hooks for this action](#hooks). Requires Host API 1.2.0 or later. |
+| `onParamsChange`, `onOpen`, `onClose`, `onReset` | No | Each field is a nonempty array of [hooks for this action](#hooks). |
 | `execution.timeoutSeconds` | No | Time limit in seconds; zero or omitted means no tool-defined limit. |
 
 ### Runtime and installation details
@@ -106,6 +106,23 @@ Each action declares a package-relative `entry`. Give it a display `name`, an op
 | `dependencies` | For Python use `{manager: pip, file: requirements.txt}`. uv creates a private `.venv` even when this section is omitted. For Node.js use `{manager: npm, file: package.json}` and optionally `lockfile: package-lock.json`. Put declared files at the package root. |
 
 ToolDeck rejects incoming packages whose `hostApi` range excludes the current Host API version. An already imported tool with an incompatible range stays visible in the library. Its details show the required range and current version. ToolDeck blocks actions, hooks and dependency installation for that tool. Other tools load independently.
+
+<a id="host-api-versioning"></a>
+
+### Host API version ranges
+
+ToolDeck versions the desktop app, the Host API, the manifest format (`manifestVersion`) and each tool (`version`) independently. The current Host API is `0.1.0`. Declare `hostApi: "^0.1.0"` in your tool’s `manifest.yaml`. Scripts can read the running protocol version from `ctx.apiVersion`.
+
+During `0.y.z` development, ToolDeck uses the minor version `y` as the compatibility boundary. Use `^` with the earliest Host API version your tool needs. Test that minimum and the current version. For example, `^0.1.0` accepts `0.1.0` and `0.1.99` and excludes `0.2.0`.
+
+In [npm range syntax](https://github.com/npm/node-semver#ranges), `^` followed by a full version keeps all components through the first nonzero component fixed. A literal `x` is a wildcard. The table covers versions without prerelease suffixes.
+
+| `hostApi` range | Equivalent bounds | Meaning |
+| --- | --- | --- |
+| `^0.1.0` or `0.1.x` | `>=0.1.0 <0.2.0` | Accepts all `0.1` releases. |
+| `^0.1.2` | `>=0.1.2 <0.2.0` | Requires at least `0.1.2` within the `0.1` series. |
+| `^0.0.3` | `>=0.0.3 <0.0.4` | Accepts only `0.0.3`. |
+| `0.x.x` | `>=0.0.0 <1.0.0` | Accepts every minor version under major version `0`. |
 
 <a id="forms"></a>
 
@@ -136,7 +153,7 @@ Supported schema types are string, number, integer, boolean, array, object and n
 | `number` | Numeric input. Use `type: integer` for whole numbers or `number` for decimals. Clearing it removes the supplied value. |
 | `checkbox` | Boolean toggle. Set `default: false` if the script needs an explicit false when untouched. |
 | `select` | Shows choices in `schema.enum` order. The placeholder appears only when nothing is selected. Use `ui.options` to label each value once. The script receives the original JSON type. Clearing an optional select with no default omits the field. |
-| `select` with `multiple: true` | Requires Host API 1.1.0 or later. Use `type: array` and declare choices in `schema.items.enum`. Set labels with `ui.options`. The script receives typed values in selection order. Required fields and fields with nonempty defaults keep at least one selection. Other fields can be cleared to `[]`. |
+| `select` with `multiple: true` | Use `type: array` and declare choices in `schema.items.enum`. Set labels with `ui.options`. The script receives typed values in selection order. Required fields and fields with nonempty defaults keep at least one selection. Other fields can be cleared to `[]`. |
 | `tags` | For a string array, use `items: {type: string}`. Enter a JSON array such as `["draft", "review"]` in the multiline editor. |
 | `file` | Single path string, typed or chosen. `mode: open` picks an input; `save` opens a save dialog. In save mode, a filename without an extension gets the first configured filter extension. |
 | `file` with `multiple: true` | Open mode only. Picking again appends new paths, removes duplicates and preserves selection order. Each list entry can be removed individually. |
@@ -198,7 +215,7 @@ keepPosition:
 
 ### Conditional visibility with `availableWhen`
 
-Use `hostApi: "^1.3.1"` for `ne` or `not`. List operators, `notEmpty` and matching `[]` with `empty` require Host API 1.3.0 or later. In the example above, the script treats no selection as all formats. The form shows `keepPosition` when the selection is empty or includes `ass`, in any order.
+In the example above, the script treats no selection as all formats. The form shows `keepPosition` when the selection is empty or includes `ass`, in any order.
 
 Field comparisons read the parameter named by `key`. A missing parameter uses its schema default if defined. An explicit `null` or `[]` takes precedence over the default.
 
@@ -216,9 +233,7 @@ Field comparisons read the parameter named by `key`. A missing parameter uses it
 
 Membership uses the same JSON equality as `eq`. For instance, `1` and `"1"` are distinct. `in`, `notIn`, `includesAny` and `includesAll` require an array in `value`. The three positive `includes` operators return false for a missing field or a non-array. For an array field and `value: []`, `includesAny` is false and `includesAll` is true.
 
-**Migrating from Host API 1.3.0 or earlier.** Change `{op: not, key: mode, value: copy}` to `{op: ne, key: mode, value: copy}`. The comparison keeps its original meaning.
-
-`and` and `or` take an array of conditions in `cond`. The `not` operator takes a single condition object in `cond`, with no `key` or `value` on the outer operator. These operators can nest. The following condition reverses the example above and shows a field only when at least one format is selected and ASS is absent.
+`and` and `or` take an array of conditions in `cond`. The `not` operator takes a single condition object in `cond`. These operators can nest. The following condition reverses the example above and shows a field only when at least one format is selected and ASS is absent.
 
 ~~~yaml
 availableWhen:
@@ -252,7 +267,7 @@ Python and Node.js actions and hooks receive the following context. Python uses 
 
 | Category | Property | Type | Meaning |
 | --- | --- | --- | --- |
-| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.3.1`. |
+| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `0.1.0`. |
 | Invocation identity | [`ctx.runId`](#ctx-property-runId) | string | ID of this invocation; hooks have their own run IDs. |
 | Invocation identity | [`ctx.toolId`](#ctx-property-toolId) | string | Tool ID from the manifest. |
 | Invocation identity | [`ctx.toolVersion`](#ctx-property-toolVersion) | string | Tool version from the manifest. |
@@ -303,7 +318,7 @@ Current application language, `en` or `zh-CN`. Use it to choose script output, c
 
 ### `ctx.apiVersion`
 
-Execution protocol version, currently `1.3.1`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
+Execution protocol version, currently `0.1.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
 
 <a id="ctx-property-runId"></a>
 
@@ -496,7 +511,7 @@ ctx.log("Output cleared");
 
 ## 10. Action hooks and events
 
-Declare hooks on the action that owns them. Set `hostApi: "^1.2.0"` for packages that use hooks. ToolDeck lists the automatic entries by action when you review an import.
+Declare hooks on the action that owns them. ToolDeck lists the automatic entries by action when you review an import.
 
 | Field under `actions.<id>` | Script’s `event.type` | Trigger |
 | --- | --- | --- |
@@ -510,7 +525,7 @@ Each field is optional. When present, it must be a nonempty array. Every item re
 You can register multiple handlers for an event and reuse a script across actions or events. Each registration runs independently. In this excerpt from the [Node.js example](../examples/node-example/manifest.yaml), both actions use [preview-name.mjs](../examples/node-example/preview-name.mjs) for their own `name` field. Only `write` runs [lifecycle.mjs](../examples/node-example/lifecycle.mjs) when opened, closed or reset.
 
 ~~~yaml
-hostApi: "^1.2.0"
+hostApi: "^0.1.0"
 actions:
   preview:
     name: Preview greeting

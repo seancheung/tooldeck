@@ -33,7 +33,7 @@ manifestVersion: 1
 id: org.example.greeting
 name: { en: Greeting, zh-CN: 问候 }
 version: "1.0.0"
-hostApi: "^1.0.0"
+hostApi: "^0.1.0"
 runtime: { kind: python, version: ">=3.10.0 <4.0.0", source: system }
 actions:
   greet:
@@ -71,7 +71,7 @@ def main(ctx):
 | `version` | 是 | 工具自身的 SemVer 版本字符串，例如 `"1.2.0"`。 |
 | `description` | 否 | 工具名称下方的简短说明，支持多语言文本。 |
 | `icon` | 否 | 包内图片的相对路径；缺省时界面使用工具名称的首字符。 |
-| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `1.3.1`。 |
+| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `0.1.0`。 |
 | `platforms` | 否 | 非空的平台对象列表，声明操作系统和架构，见下文。 |
 | `runtime` | 是 | 包含 `kind`、`version`（范围）和 `source` 的对象。 |
 | `dependencies` | 否 | 对应运行时的包管理器及依赖文件。 |
@@ -93,7 +93,7 @@ def main(ctx):
 | `entry` | 是 | 包内入口文件；不同操作使用不同入口文件，可导入共享代码。 |
 | `description` | 否 | 操作说明，支持语言映射。 |
 | `params` | 否 | 该操作的参数字段映射，见表单声明。 |
-| `onParamsChange`、`onOpen`、`onClose`、`onReset` | 否 | 每个字段都是非空数组，用于声明[当前操作的 Hook](#hooks)。需要 Host API 1.2.0 及以上版本。 |
+| `onParamsChange`、`onOpen`、`onClose`、`onReset` | 否 | 每个字段都是非空数组，用于声明[当前操作的 Hook](#hooks)。 |
 | `execution.timeoutSeconds` | 否 | 超时秒数；零或省略表示不设置工具定义的超时。 |
 
 ### 运行时和安装配置
@@ -106,6 +106,23 @@ def main(ctx):
 | `dependencies` | Python 使用 `{manager: pip, file: requirements.txt}`。即使省略依赖声明，uv 也会创建独立的 `.venv`。Node.js 使用 `{manager: npm, file: package.json}`，可选填 `lockfile: package-lock.json`。将声明的文件放在工具包根目录。 |
 
 导入时，ToolDeck 会拒绝 `hostApi` 范围不包含当前 Host API 版本的工具包。加载工具库时，已导入但不兼容的工具仍会显示在列表中，详情页会显示要求的版本范围和当前版本。ToolDeck 会阻止该工具运行操作、触发 Hook 和安装依赖。其他工具照常加载。
+
+<a id="host-api-versioning"></a>
+
+### Host API 版本范围
+
+ToolDeck 主应用、Host API、清单格式（`manifestVersion`）和工具自身（`version`）分别管理版本。当前 Host API 为 `0.1.0`。在工具的 `manifest.yaml` 中声明 `hostApi: "^0.1.0"`，脚本可通过 `ctx.apiVersion` 读取实际运行的协议版本。
+
+在 `0.y.z` 阶段，ToolDeck 以次版本号 `y` 划分协议的兼容范围。建议用 `^` 加上工具所需的最低 Host API 版本，并在最低版本和当前版本上测试。例如，`^0.1.0` 接受 `0.1.0` 和 `0.1.99`，排除 `0.2.0`。
+
+按 [npm 版本范围语法](https://github.com/npm/node-semver#ranges)，`^` 后接完整版本号时，从左数第一个非零分量及其左侧各段保持不变。`x` 是通配符。下表以不带预发布标识的版本为例。
+
+| `hostApi` 声明 | 等价范围 | 含义 |
+| --- | --- | --- |
+| `^0.1.0` 或 `0.1.x` | `>=0.1.0 <0.2.0` | 接受所有 `0.1` 系列版本。 |
+| `^0.1.2` | `>=0.1.2 <0.2.0` | 最低要求 `0.1.2`。 |
+| `^0.0.3` | `>=0.0.3 <0.0.4` | 只接受 `0.0.3`。 |
+| `0.x.x` | `>=0.0.0 <1.0.0` | 接受主版本为 `0` 的所有版本，包含其他次版本。 |
 
 <a id="forms"></a>
 
@@ -136,7 +153,7 @@ def main(ctx):
 | `number` | 数值输入。整数使用 `type: integer`，允许小数使用 `number`。清空后移除该输入值。 |
 | `checkbox` | 布尔开关。如果脚本要求未操作时也收到明确的 false，请设置 `default: false`。 |
 | `select` | 按 `schema.enum` 的顺序显示选项，`ui.placeholder` 仅在未选择时显示。`ui.options` 可为每个枚举值指定一个标签。脚本收到原始 JSON 值。非必填且无默认选项时可清空，清空后不提交该字段。 |
-| `select` 配合 `multiple: true` | 需要 Host API 1.1.0 及以上版本。使用 `type: array`，在 `schema.items.enum` 中声明选项。`ui.options` 可为每一项设置标签。脚本按选择顺序收到原始值数组。必填或有非空默认选择时至少保留一项。其他情况可清空，提交 `[]`。 |
+| `select` 配合 `multiple: true` | 使用 `type: array`，在 `schema.items.enum` 中声明选项。`ui.options` 可为每一项设置标签。脚本按选择顺序收到原始值数组。必填或有非空默认选择时至少保留一项。其他情况可清空，提交 `[]`。 |
 | `tags` | 字符串数组，元素声明为 `items: {type: string}`。在多行编辑框中输入 JSON 数组，例如 `["draft", "review"]`。 |
 | `file` | 单路径字符串，支持手动输入或浏览。`mode: open` 选择输入文件，`save` 打开保存对话框。保存时，若文件名没有扩展名，会补上首个筛选器的首个后缀。 |
 | `file` 配合 `multiple: true` | 仅支持 open 模式。再次选择会追加路径、去重并保留选择顺序，列表中的文件可逐个移除。 |
@@ -198,7 +215,7 @@ keepPosition:
 
 ### 使用 `availableWhen` 控制字段显隐
 
-使用 `ne` 或 `not` 时，请声明 `hostApi: "^1.3.1"`。列表运算符、`notEmpty` 和用 `empty` 判断空数组需要 Host API 1.3.0 及以上版本。上例中，脚本约定未选择时处理全部格式。因此，留空或选中 ASS 时都会显示「保留字幕位置」，选择顺序不影响结果。
+上例中，脚本约定未选择时处理全部格式。因此，留空或选中 ASS 时都会显示「保留字幕位置」，选择顺序不影响结果。
 
 字段比较读取 `key` 指定的参数。字段缺失时使用其 schema 默认值。显式传入的 `null` 或 `[]` 会优先于默认值。
 
@@ -216,9 +233,7 @@ keepPosition:
 
 成员匹配沿用 `eq` 的 JSON 比较规则，数字 `1` 和字符串 `"1"` 不相等。`in`、`notIn`、`includesAny` 和 `includesAll` 的 `value` 必须是数组。字段缺失或类型不是数组时，`includes`、`includesAny` 和 `includesAll` 均返回假。对于数组字段，条件中写 `value: []` 时，`includesAny` 返回假，`includesAll` 返回真。
 
-**从 Host API 1.3.0 或更早版本迁移时**，将原来的 `{op: not, key: mode, value: copy}` 改为 `{op: ne, key: mode, value: copy}`，不等比较的含义保持不变。
-
-`and` 和 `or` 的 `cond` 接受条件数组，分别表示所有条件成立和任一条件成立。`not` 的 `cond` 接受单个条件对象，外层不写 `key` 或 `value`。这三种运算符可以嵌套。下面的条件将上例的判断结果取反，只有已选择至少一种格式且没有选中 ASS 时才显示字段。
+`and` 和 `or` 的 `cond` 接受条件数组，分别表示所有条件成立和任一条件成立。`not` 的 `cond` 接受单个条件对象。这三种运算符可以嵌套。下面的条件将上例的判断结果取反，只有已选择至少一种格式且没有选中 ASS 时才显示字段。
 
 ~~~yaml
 availableWhen:
@@ -252,7 +267,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 | 分类 | 属性 | 类型 | 含义 |
 | --- | --- | --- | --- |
-| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | Host API 版本，当前为 `1.3.1`。 |
+| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | Host API 版本，当前为 `0.1.0`。 |
 | 调用身份 | [`ctx.runId`](#ctx-property-runId) | 字符串 | 本次调用的 ID；hook 有独立的运行 ID。 |
 | 调用身份 | [`ctx.toolId`](#ctx-property-toolId) | 字符串 | 清单声明的工具 ID。 |
 | 调用身份 | [`ctx.toolVersion`](#ctx-property-toolVersion) | 字符串 | 清单声明的工具版本。 |
@@ -303,7 +318,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 ### `ctx.apiVersion`
 
-执行协议版本，当前为 `1.3.1`。工具包的 `version` 独立管理，清单的 `hostApi` 声明兼容的协议范围。
+执行协议版本，当前为 `0.1.0`。工具包的 `version` 独立管理，清单的 `hostApi` 声明兼容的协议范围。
 
 <a id="ctx-property-runId"></a>
 
@@ -496,7 +511,7 @@ ctx.log("Output cleared");
 
 ## 10. 操作 Hook 与事件
 
-在需要自动执行脚本的操作下声明 Hook。使用 Hook 的工具包在清单中填写 `hostApi: "^1.2.0"`。导入确认弹窗会列出各个操作自动执行的脚本。
+在需要自动执行脚本的操作下声明 Hook。导入确认弹窗会列出各个操作自动执行的脚本。
 
 | `actions.<id>` 下的字段 | 脚本收到的 `event.type` | 触发时机 |
 | --- | --- | --- |
@@ -510,7 +525,7 @@ ctx.log("Output cleared");
 同一事件可以注册多个处理器，不同操作和事件也可以分别引用同一个脚本。每项声明独立生效。下面的配置节选自 [Node.js 示例](../examples/node-example/manifest.yaml)。两个操作都用 [preview-name.mjs](../examples/node-example/preview-name.mjs) 监听各自的 `name` 参数，只有 `write` 在打开、离开和重置时调用 [lifecycle.mjs](../examples/node-example/lifecycle.mjs)。
 
 ~~~yaml
-hostApi: "^1.2.0"
+hostApi: "^0.1.0"
 actions:
   preview:
     name: Preview greeting

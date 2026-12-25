@@ -13,7 +13,7 @@ const hasPython = !spawnSync(python, ['--version']).error;
 
 async function runHost(runtime, action, params, directory) {
   const events = [];
-  const context = { locale: 'zh-CN', apiVersion:'1.3.1', runId:'test-run', toolId:'test.tool', toolVersion:'1.0.0', actionId:action, params, settings:{prefix:'Hello',uppercase:false},paths:{tool:root,data:directory,temp:directory} };
+  const context = { locale: 'zh-CN', apiVersion:'0.1.0', runId:'test-run', toolId:'test.tool', toolVersion:'1.0.0', actionId:action, params, settings:{prefix:'Hello',uppercase:false},paths:{tool:root,data:directory,temp:directory} };
   if (action === 'hook') context.hookEvent = {type: 'paramsChange', changedKeys: ['name']};
   let channelError;
   const server = net.createServer(socket=>{

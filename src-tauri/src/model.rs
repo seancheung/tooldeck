@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::{BTreeMap, HashSet}, ffi::OsString, fs, path::{Path, PathBuf}};
 
-pub const HOST_API_VERSION: &str = "1.3.1";
+pub const HOST_API_VERSION: &str = "0.1.0";
 
 pub type Result<T> = std::result::Result<T, String>;
 pub fn error(e: impl std::fmt::Display) -> String { e.to_string() }
@@ -165,9 +165,6 @@ pub fn load_manifest(dir: &Path, locale: &str) -> std::result::Result<Manifest, 
 }
 
 pub fn parse_import_manifest(raw: Value, locale: &str) -> std::result::Result<Manifest, ImportError> {
-    if raw.get("hooks").is_some() {
-        return Err("Declare hooks on individual actions. Root-level hooks are unsupported.".into());
-    }
     let m: Manifest = serde_json::from_value(crate::locale::localize_manifest(raw, locale)?)
         .map_err(|e| format!("Invalid manifest.yaml: {e}"))?;
     if m.manifest_version != 1 { return Err("Only manifestVersion 1 is supported".into()); }
@@ -264,8 +261,8 @@ fn valid_key(key: &str) -> bool { key.chars().next().is_some_and(|c| c.is_ascii_
 fn condition_matches(condition: &Value, fields: &Map<String, Value>, supplied: &Value) -> Result<bool> {
     let op = condition["op"].as_str().ok_or("Condition is missing op")?;
     if op == "not" {
-        if !condition["cond"].is_object() || condition.get("key").is_some() || condition.get("value").is_some() {
-            return Err("not requires a single condition object in cond. Use ne for inequality.".into());
+        if !condition["cond"].is_object() {
+            return Err("not requires a single condition object in cond.".into());
         }
         return Ok(!condition_matches(&condition["cond"], fields, supplied)?);
     }
@@ -547,14 +544,13 @@ mod tests {
         use serde_json::json;
         let mut fields = json!({"mode":{"schema":{}}, "note":{"schema":{}}});
         for condition in [
-            json!({"op":"not"}), json!({"op":"not","key":"mode","value":"basic"}),
+            json!({"op":"not"}),
             json!({"op":"not","cond":null}), json!({"op":"not","cond":false}),
             json!({"op":"not","cond":[{"op":"empty","key":"mode"}]}),
-            json!({"op":"not","key":"mode","cond":{"op":"empty","key":"mode"}}),
         ] {
             fields["note"]["availableWhen"] = condition;
             let err = validate_fields(fields.as_object().unwrap(), false).unwrap_err();
-            assert!(err.contains("single condition object") && err.contains("ne for inequality"), "{err}");
+            assert!(err.contains("single condition object"), "{err}");
         }
         for (child, reason) in [
             (json!({}), "Condition is missing op"),
@@ -637,7 +633,14 @@ mod tests {
             assert!(validate_fields(fields.as_object().unwrap(), false).is_err());
         }
     }
-    #[test] fn version_ranges() { assert!(version_matches("3.12.1", ">=3.10.0 <4.0.0").unwrap()); assert!(!version_matches("18.0.0", ">=22 <23").unwrap()); }
+    #[test]
+    fn version_ranges() {
+        assert!(version_matches("3.12.1", ">=3.10.0 <4.0.0").unwrap());
+        assert!(!version_matches("18.0.0", ">=22 <23").unwrap());
+        for (version, expected) in [("0.0.9", false), ("0.1.0", true), ("0.1.99", true), ("0.2.0", false)] {
+            assert_eq!(version_matches(version, "^0.1.0").unwrap(), expected, "{version}");
+        }
+    }
     #[test] fn defaults_and_validation() {
         let fields = serde_json::json!({"count":{"schema":{"type":"integer","minimum":1,"default":2}}, "name":{"schema":{"type":"string"},"required":true}});
         assert!(values(fields.as_object().unwrap(), &serde_json::json!({}), true).is_err());

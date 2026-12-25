@@ -3,7 +3,7 @@ id: org.tooldeck.node-form-controls
 name: 表单控件示例
 version: "1.0.0"
 description: 在同一个操作中体验所有表单控件，运行后查看传入的参数。
-hostApi: "^1.1.0"
+hostApi: "^0.1.0"
 runtime:
   kind: nodejs
   version: ">=22.0.0"

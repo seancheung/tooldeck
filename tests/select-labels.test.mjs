@@ -288,25 +288,25 @@ test('an installed tool with a load error shows its ID, both Host API versions a
     './i18n': i18n,
     '@phosphor-icons/react': { WarningCircleIcon: () => null, ArrowClockwiseIcon: () => null },
   });
-  const issue = 'This tool requires host API >=2.0.0 <3.0.0. Current host API: 1.2.0.';
+  const issue = 'This tool requires host API >=0.2.0 <0.3.0. Current host API: 0.1.0.';
   for (const [locale, title, button] of [['en','Unable to load this tool','Reimport tool'], ['zh-CN','无法加载此工具','重新导入工具']]) {
     const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:locale},
       React.createElement(ToolIssuePanel, {id:'test.tool', issue, busy:false, reimport() {}})));
     assert.ok(html.includes(title) && html.includes(button) && html.includes('test.tool'));
-    assert.ok(html.includes('&gt;=2.0.0 &lt;3.0.0') && html.includes('1.2.0'));
+    assert.ok(html.includes('&gt;=0.2.0 &lt;0.3.0') && html.includes('0.1.0'));
     if (locale === 'zh-CN') assert.ok(html.includes('当前 Host API 版本'));
   }
 });
 
 test('incompatible imports show both Host API versions without an import action', () => {
-  const details = {kind:'incompatibleHostApi', name:'Example',version:'2.3.4',required:'>=1.3.0 <2.0.0',current:'1.2.0'};
+  const details = {kind:'incompatibleHostApi', name:'Example',version:'2.3.4',required:'>=0.1.1 <0.2.0',current:'0.1.0'};
   assert.equal(isHostApiMismatch(details), true);
   assert.equal(isHostApiMismatch('Invalid ZIP entry path'), false);
   for (const [locale, title, label] of [['en','Incompatible Host API version','OK'], ['zh-CN','Host API 版本不兼容','知道了']]) {
     const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:locale},
       React.createElement(HostApiDialog, {details, close() {}})));
     assert.ok(html.includes(title) && html.includes('Example') && html.includes('v2.3.4'));
-    assert.ok(html.includes('&gt;=1.3.0 &lt;2.0.0') && html.includes('1.2.0'));
+    assert.ok(html.includes('&gt;=0.1.1 &lt;0.2.0') && html.includes('0.1.0'));
     assert.equal(html.match(/<button\b/g)?.length,1);
     assert.ok(html.includes('>'+label+'</button>'));
   }
@@ -384,8 +384,8 @@ test('manual integrity results separate added files from failed checks and offer
 test('native diagnostics preserve argument order and literal argument text', () => {
   const catalog = JSON.parse(fs.readFileSync('src/locales/native.zh-CN.json', 'utf8'));
   const { nativeMessage } = loadComponent('src/nativeMessages.ts', { './locales/native.zh-CN.json': catalog });
-  assert.match(nativeMessage('zh-CN', 'Invalid availableWhen on codec: not requires a single condition object in cond. Use ne for inequality.'),
-    /codec.*单个条件对象.*使用 ne/);
+  assert.match(nativeMessage('zh-CN', 'Invalid availableWhen on codec: not requires a single condition object in cond.'),
+    /codec.*单个条件对象/);
   const english = 'Cannot import v1.0 over v2.0. Choose a higher version or enable “Allow reinstalls and downgrades” in App settings.';
   assert.equal(nativeMessage('en', english), english);
   assert.equal(nativeMessage('zh-CN', english), '当前版本为 v2.0，无法导入 v1.0。请选择更高版本，或在应用设置中开启“允许覆盖安装”。');

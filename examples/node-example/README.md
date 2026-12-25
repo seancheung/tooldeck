@@ -1,6 +1,6 @@
 # Node.js Example
 
-This example uses Host API 1.2.0 and Node.js 22. After importing the example, click **Install** to prepare its Node.js environment. Then set the greeting prefix and uppercase option in **Tool settings** and choose an action.
+This example uses Node.js 22. After importing the example, click **Install** to prepare its Node.js environment. Then set the greeting prefix and uppercase option in **Tool settings** and choose an action.
 
 - **Preview greeting** takes a name and shows the greeting as structured output and a log entry.
 - **Greeting on open** logs a greeting each time you select it. Its `onOpen` hook and **Run** both call `greet-on-open.mjs`. The hook clears previous output before printing the greeting.

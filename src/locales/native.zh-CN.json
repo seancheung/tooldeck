@@ -1,5 +1,4 @@
 {
-  "Declare hooks on individual actions. Root-level hooks are unsupported.": "请在各操作下声明 Hook，清单根级不支持 hooks。",
   "Expected a nonempty hook array at {0}": "{0} 必须是非空的 Hook 数组。",
   "Invalid hook: {0}": "Hook 声明无效：{0}",
   "Invalid hook entry: {0}": "钩子入口无效：{0}",
@@ -40,7 +39,7 @@
   "Dependency file does not exist: {0}": "依赖文件不存在: {0}",
   "Lockfile does not exist: {0}": "锁文件不存在: {0}",
   "Condition is missing op": "条件缺少 op",
-  "not requires a single condition object in cond. Use ne for inequality.": "not 的 cond 必须是单个条件对象。比较两个值是否不相等时请使用 ne。",
+  "not requires a single condition object in cond.": "not 的 cond 必须是单个条件对象。",
   "Compound conditions require a cond array": "复合条件需要 cond 数组",
   "Condition is missing key": "条件缺少 key",
   "Unknown parameter {0}": "未知参数 {0}",

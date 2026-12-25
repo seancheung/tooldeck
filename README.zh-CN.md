@@ -20,7 +20,7 @@ npm install
 npm run desktop:dev
 ~~~
 
-要体验示例，执行 `npm run package:examples`，然后在应用中导入 `artifacts/tools` 下的 ZIP。[示例源码](examples/) 覆盖四种运行时。[Node.js 示例](examples/node-example/manifest.yaml) 演示了如何使用 Host API 1.2.0 为各个操作分别声明 Hook。
+要体验示例，执行 `npm run package:examples`，然后在应用中导入 `artifacts/tools` 下的 ZIP。[示例源码](examples/) 覆盖四种运行时。[Node.js 示例](examples/node-example/manifest.yaml) 演示了如何为各个操作分别声明 Hook。
 
 ## 构建与测试
 
@@ -34,6 +34,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 第一条命令构建桌面可执行程序，第二条检查 TypeScript 并构建前端。运行涉及 Python 或 uv 的测试时，可以通过 `TOOLDECK_TEST_PYTHON` 或 `TOOLDECK_TEST_UV` 指定可执行文件。uv 集成测试还需要能从 `PATH` 找到 Python。
 
 ## 发布版本
+
+主应用和 [Host API](docs/tool-development.zh-CN.md#host-api-versioning) 分别管理版本。[model.rs](src-tauri/src/model.rs) 中的 `HOST_API_VERSION` 定义协议版本，主应用的版本脚本不会修改这个常量。
 
 在仓库根目录执行 `npm run set-version -- 0.2.0`，将示例版本替换为要发布的版本号。脚本会同步更新 npm、Tauri、Cargo 的版本声明和两个锁文件。提交改动后，再为该提交打标签。
 

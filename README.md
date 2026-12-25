@@ -20,7 +20,7 @@ npm install
 npm run desktop:dev
 ~~~
 
-To try a tool, run `npm run package:examples`, then import a ZIP from `artifacts/tools`. The [example sources](examples/) cover all four runtimes. The [Node.js example](examples/node-example/manifest.yaml) shows how to attach hooks to individual actions with Host API 1.2.0.
+To try a tool, run `npm run package:examples`, then import a ZIP from `artifacts/tools`. The [example sources](examples/) cover all four runtimes. The [Node.js example](examples/node-example/manifest.yaml) shows how to attach hooks to individual actions.
 
 ## Build and test
 
@@ -34,6 +34,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 The first command builds the desktop executable. The second checks TypeScript and builds the frontend. For tests that exercise Python or uv, use `TOOLDECK_TEST_PYTHON` or `TOOLDECK_TEST_UV` to select the executable. The uv integration tests also need Python on `PATH`.
 
 ## Publish a release
+
+The app and [Host API](docs/tool-development.md#host-api-versioning) have independent versions. [model.rs](src-tauri/src/model.rs) defines `HOST_API_VERSION`. The app version script leaves this constant unchanged.
 
 Run `npm run set-version -- 0.2.0` with the new version. This updates the npm, Tauri and Cargo version declarations and both lockfiles. Commit the changes before tagging the release.
 

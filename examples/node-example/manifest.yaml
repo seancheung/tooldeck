@@ -3,7 +3,7 @@ id: org.tooldeck.node-example
 name: Node.js Example
 version: "1.0.0"
 description: Preview a greeting or save it to a file.
-hostApi: "^1.2.0"
+hostApi: "^0.1.0"
 
 # Omitting platforms allows all platforms and architectures.
 runtime:

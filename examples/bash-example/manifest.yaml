@@ -3,7 +3,7 @@ id: org.tooldeck.bash-example
 name: {"en":"Bash Example","zh-CN":"Bash 示例"}
 version: "1.0.0"
 description: {"en":"Preview a greeting or save it to a file.","zh-CN":"预览问候语，或保存到指定文件。"}
-hostApi: "^1.0.0"
+hostApi: "^0.1.0"
 
 platforms:
   - os: macos
