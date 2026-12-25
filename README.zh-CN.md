@@ -20,7 +20,7 @@ npm install
 npm run desktop:dev
 ~~~
 
-要体验示例，执行 `npm run package:examples`，然后在应用中导入 `artifacts/tools` 下的 ZIP。[示例源码](examples/) 覆盖四种运行时。
+要体验示例，执行 `npm run package:examples`，然后在应用中导入 `artifacts/tools` 下的 ZIP。[示例源码](examples/) 覆盖四种运行时。[Node.js 示例](examples/node-example/manifest.yaml) 演示了如何使用 Host API 1.2.0 为各个操作分别声明 Hook。
 
 ## 构建与测试
 

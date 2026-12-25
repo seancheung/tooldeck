@@ -20,7 +20,7 @@ npm install
 npm run desktop:dev
 ~~~
 
-To try a tool, run `npm run package:examples`, then import a ZIP from `artifacts/tools`. The [example sources](examples/) cover all four runtimes.
+To try a tool, run `npm run package:examples`, then import a ZIP from `artifacts/tools`. The [example sources](examples/) cover all four runtimes. The [Node.js example](examples/node-example/manifest.yaml) shows how to attach hooks to individual actions with Host API 1.2.0.
 
 ## Build and test
 

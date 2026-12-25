@@ -18,7 +18,7 @@ Start with the inventory, then read the relevant declarations, call contracts an
 | [7. ctx properties](#ctx-properties) | Individual input, metadata and path properties |
 | [8. ctx output functions](#ctx-output-functions) | log, json, progress, link, details and table |
 | [9. ctx form and output controls](#ctx-controls) | updateParams and clearOutput |
-| [10. Hook inventory and events](#hooks) | paramsChange, actionOpen, actionClose and actionReset |
+| [10. Action hooks and events](#hooks) | onParamsChange, onOpen, onClose and onReset |
 | [11. Navigation, reset and output order](#session-state) | Retained state, reset scope and message ordering |
 | [12. Localization and release checks](#localization) | Locale fallback, bundled docs and release checks |
 
@@ -71,13 +71,12 @@ Zip the two files with `manifest.yaml` at the archive root. Import the ZIP, inst
 | `version` | Yes | Tool release as a SemVer string, e.g. `"1.2.0"`. |
 | `description` | No | Summary shown under the tool name; accepts translated text. |
 | `icon` | No | Relative image path inside the package; otherwise the UI uses the tool initial. |
-| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.1.0`. |
+| `hostApi` | Yes | SemVer range that includes the current execution protocol version, `1.2.0`. |
 | `platforms` | No | Nonempty list of OS/architecture objects. See below. |
 | `runtime` | Yes | One object with `kind`, `version` (range) and `source`. |
 | `dependencies` | No | Package manager and dependency files for the chosen runtime. |
 | `settings` | No | Field map for persistent, tool-wide settings. |
 | `actions` | Yes | Nonempty map of action IDs to declarations. |
-| `hooks` | No | Optional map of automatic event handlers. See [hook inventory](#hooks). |
 | `docs` | No | List of bundled Markdown documents; each has `id`, `title`, `path` and optional `locale`. |
 
 ### Identity, versions and package paths
@@ -94,6 +93,7 @@ Each action declares a package-relative `entry`. Give it a display `name`, an op
 | `entry` | Yes | Bundled entry file; each action uses a distinct file and may import shared code. |
 | `description` | No | Action description; supports locale maps. |
 | `params` | No | This action’s input field map; see form declarations. |
+| `onParamsChange`, `onOpen`, `onClose`, `onReset` | No | Each field is a nonempty array of [hooks for this action](#hooks). Requires Host API 1.2.0 or later. |
 | `execution.timeoutSeconds` | No | Time limit in seconds; zero or omitted means no tool-defined limit. |
 
 ### Runtime and installation details
@@ -104,6 +104,8 @@ Each action declares a package-relative `entry`. Give it a display `name`, an op
 | `platforms` | Omit for all platforms, or list entries such as `{os: linux, arch: [amd64, arm64]}`. Systems are `windows`, `macos` and `linux`. Omitting `arch` allows all architectures for that system. |
 | `runtime` | Choose one of `python`, `nodejs`, `bash`, `powershell`. Declare a SemVer range and `source: system`. PowerShell uses `pwsh`. |
 | `dependencies` | For Python use `{manager: pip, file: requirements.txt}`. uv creates a private `.venv` even when this section is omitted. For Node.js use `{manager: npm, file: package.json}` and optionally `lockfile: package-lock.json`. Put declared files at the package root. |
+
+ToolDeck rejects incoming packages whose `hostApi` range excludes the current Host API version. An already imported tool with an incompatible range stays visible in the library. Its details show the required range and current version. ToolDeck blocks actions, hooks and dependency installation for that tool. Other tools load independently.
 
 <a id="forms"></a>
 
@@ -134,7 +136,7 @@ Supported schema types are string, number, integer, boolean, array, object and n
 | `number` | Numeric input. Use `type: integer` for whole numbers or `number` for decimals. Clearing it removes the supplied value. |
 | `checkbox` | Boolean toggle. Set `default: false` if the script needs an explicit false when untouched. |
 | `select` | Shows choices in `schema.enum` order. The placeholder appears only when nothing is selected. Use `ui.options` to label each value once. The script receives the original JSON type. Clearing an optional select with no default omits the field. |
-| `select` with `multiple: true` | Requires `hostApi: "^1.1.0"`. Use `type: array` and declare choices in `schema.items.enum`. Set labels with `ui.options`. The script receives typed values in selection order. Required fields and fields with nonempty defaults keep at least one selection. Other fields can be cleared to `[]`. |
+| `select` with `multiple: true` | Requires Host API 1.1.0 or later. Use `type: array` and declare choices in `schema.items.enum`. Set labels with `ui.options`. The script receives typed values in selection order. Required fields and fields with nonempty defaults keep at least one selection. Other fields can be cleared to `[]`. |
 | `tags` | For a string array, use `items: {type: string}`. Enter a JSON array such as `["draft", "review"]` in the multiline editor. |
 | `file` | Single path string, typed or chosen. `mode: open` picks an input; `save` opens a save dialog. In save mode, a filename without an extension gets the first configured filter extension. |
 | `file` with `multiple: true` | Open mode only. Picking again appends new paths, removes duplicates and preserves selection order. Each list entry can be removed individually. |
@@ -209,7 +211,7 @@ Python and Node.js actions and hooks receive the following context. Python uses 
 
 | Category | Property | Type | Meaning |
 | --- | --- | --- | --- |
-| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.1.0`. |
+| Invocation identity | [`ctx.apiVersion`](#ctx-property-apiVersion) | string | Host API version, currently `1.2.0`. |
 | Invocation identity | [`ctx.runId`](#ctx-property-runId) | string | ID of this invocation; hooks have their own run IDs. |
 | Invocation identity | [`ctx.toolId`](#ctx-property-toolId) | string | Tool ID from the manifest. |
 | Invocation identity | [`ctx.toolVersion`](#ctx-property-toolVersion) | string | Tool version from the manifest. |
@@ -229,7 +231,7 @@ Python and Node.js actions and hooks receive the following context. Python uses 
 | Results and presentation | [`ctx.link(link)`](#ctx-link) | Add a link: `{kind, target, label?}`. Kind is `file`, `directory`, or `url`; filesystem targets must be absolute and URLs must use HTTP(S). |
 | Results and presentation | [`ctx.table(table)`](#ctx-table) | Emit `{columns, rows}`. Columns contain unique `key` strings and optional `label` strings; rows are objects. See [table details](#ctx-table). |
 | Results and presentation | [`ctx.details(section)`](#ctx-details) | Append text to a collapsible section: `{id, title, text}`. Repeated IDs within one invocation append to the same section. |
-| Form and output control | [`ctx.updateParams(patch)`](#ctx-updateparams) | Update the owning action's form values or presentation. Available in actions and hooks; stale hook updates and `actionClose` form updates are ignored. See [form updates](#ctx-updateparams). |
+| Form and output control | [`ctx.updateParams(patch)`](#ctx-updateparams) | Update the owning action's form values or presentation. Available in actions and hooks; stale hook updates and `close` form updates are ignored. See [form updates](#ctx-updateparams). |
 | Form and output control | [`ctx.clearOutput()`](#ctx-clearoutput) | Clear the owning action’s entire output area without resetting its form or stopping tasks. |
 
 The object notation above describes payload fields, not Python call syntax. In Python pass dictionaries, for example `ctx.progress({"value": 1, "total": 2})`. These output functions report events; they do not return service results or updated form values.
@@ -260,7 +262,7 @@ Current application language, `en` or `zh-CN`. Use it to choose script output, c
 
 ### `ctx.apiVersion`
 
-Execution protocol version, currently `1.1.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
+Execution protocol version, currently `1.2.0`, distinct from the package version. The manifest’s `hostApi` declares its compatible protocol range.
 
 <a id="ctx-property-runId"></a>
 
@@ -272,7 +274,7 @@ Identifier for this invocation. Actions and each hook invocation have separate I
 
 ### `ctx.actionId`
 
-Owning action key. Hooks are declared at tool level; check this property to respond only to a particular action, for example `ctx.actionId === "greetOnOpen"`.
+The ID of the action that owns this invocation. When multiple actions reference the same hook script, the script can use `ctx.actionId` to identify the caller.
 
 <a id="ctx-property-toolId"></a>
 
@@ -299,6 +301,8 @@ Package root for reading bundled resources. It is also the action process’s wo
 ToolDeck creates `tools/<id>/.tooldeck/data/` before running an action or hook. Access this persistent directory through `ctx.paths.data` in Python and Node.js or `TOOLDECK_DATA_DIR` in Bash and PowerShell. Use the supplied path for sessions, caches and state across invocations. Read user-selected final output destinations from action parameters.
 
 Upgrades, reinstalls, downgrades and environment removal preserve run data. When deleting a tool, users can choose to delete its run data separately. Reimporting the same tool ID automatically makes retained data available, regardless of the settings restoration choice.
+
+When the tool is idle, users can also choose **Clear run data** from its upper-right menu. After confirmation, ToolDeck empties this tool’s `.tooldeck/data/` directory and leaves it in place, with settings and dependencies unchanged. Actions and hooks should initialize any files and subdirectories they need when the directory is empty.
 
 <a id="ctx-property-paths-temp"></a>
 
@@ -449,32 +453,66 @@ ctx.log("Output cleared");
 
 <a id="hooks"></a>
 
-## 10. Hook inventory and events
+## 10. Action hooks and events
 
-| Event | Trigger | Event fields |
+Declare hooks on the action that owns them. Set `hostApi: "^1.2.0"` for packages that use hooks. ToolDeck lists the automatic entries by action when you review an import.
+
+| Field under `actions.<id>` | Script’s `event.type` | Trigger |
 | --- | --- | --- |
-| `paramsChange` | User commits a parameter change | `type`, `changedKeys`; supports `paramKeys` filtering |
-| `actionOpen` | Entering an action page, or its environment becoming ready | `type` only; no `paramKeys` |
-| `actionClose` | Leaving an action page | `type` only; no `paramKeys` |
-| `actionReset` | Manual Reset button, after form and output have been reset | `type` only; no `paramKeys` |
+| `onParamsChange` | `paramsChange` | The user commits a change to a matching parameter. |
+| `onOpen` | `open` | The action becomes visible or its environment becomes ready while visible. |
+| `onClose` | `close` | The user leaves the action page. |
+| `onReset` | `reset` | The user clicks **Reset** and the host finishes resetting the form and output. |
 
-### `paramsChange`
+Each field is optional. When present, it must be a nonempty array. Every item requires an `entry` path relative to the package root. Only `onParamsChange` items accept the optional `paramKeys` field. ToolDeck determines the event from the field name and identifies each handler by its action, event and position in the array.
 
-Declare `hooks` beside `actions` to run an entry automatically when a user commits a parameter change. The import dialog lists these automatic entries. Here is the [Node.js example](../examples/node-example/preview-name.mjs):
+You can register multiple handlers for an event and reuse a script across actions or events. Each registration runs independently. In this excerpt from the [Node.js example](../examples/node-example/manifest.yaml), both actions use [preview-name.mjs](../examples/node-example/preview-name.mjs) for their own `name` field. Only `write` runs [lifecycle.mjs](../examples/node-example/lifecycle.mjs) when opened, closed or reset.
 
 ~~~yaml
-hooks:
-  previewName:
-    event: paramsChange
-    entry: preview-name.mjs
-    paramKeys: [name]
+hostApi: "^1.2.0"
+actions:
+  preview:
+    name: Preview greeting
+    entry: preview.mjs
+    params:
+      name:
+        schema: { type: string }
+    onParamsChange:
+      - entry: preview-name.mjs
+        paramKeys: [name]
+  write:
+    name: Save greeting
+    entry: write.mjs
+    params:
+      name:
+        schema: { type: string }
+      destination:
+        schema: { type: string }
+    onParamsChange:
+      - entry: preview-name.mjs
+        paramKeys: [name]
+    onOpen:
+      - entry: lifecycle.mjs
+    onClose:
+      - entry: lifecycle.mjs
+    onReset:
+      - entry: lifecycle.mjs
 ~~~
 
-Each hook needs a unique ID, an event and a package-relative entry file. The event for a parameter edit is `paramsChange`. Its optional `paramKeys` list filters by action parameter name before a process starts. Omit it to receive changes to all action parameters. When supplied, use distinct keys declared in at least one action and include at least one key. Tool settings do not trigger this event.
+### Handler arguments
+
+In Node.js, export `main(ctx, event)`. In Python, define `main(ctx, event)`. The event object contains `type` and, for `paramsChange`, a `changedKeys` array. Bash and PowerShell receive the same event as JSON in `TOOLDECK_EVENT`. Use `ctx.actionId` or `TOOLDECK_ACTION_ID` to identify the action in a shared script.
+
+A hook receives the action’s form values with defaults applied. Required inputs can still be missing. Each handler needs a compatible, ready environment and has a 30-second timeout. Clicking **Run** starts the action separately.
+
+### `onParamsChange`
+
+Omit `paramKeys` to watch every parameter of this action. If supplied, it must be a nonempty array of distinct keys declared in this action’s `params`. ToolDeck checks the changed keys before starting the script. A matching name in another action cannot trigger this handler. Editing tool settings cannot trigger it either.
 
 - Text, password, numeric, multiline, JSON and tags inputs commit on blur. Typed file and directory paths follow the same rule. Leaving the field with its original value does not trigger a hook.
-- Selects, checkboxes, confirmed picker selections and file removals commit immediately. Cancelling a picker, loading defaults and switching actions do not trigger `paramsChange`.
-- Node.js exports `main(ctx, event)`; Python defines `main(ctx, event)`. Bash and PowerShell read the event as JSON from `TOOLDECK_EVENT` and use stdout/stderr for text output. The event contains `type: "paramsChange"` and `changedKeys`, an array. `ctx.actionId` identifies the current action. `ctx.params` contains the current form values and defaults; unrelated required fields may still be missing.
+- Selects, checkboxes, confirmed picker selections and file removals commit immediately. Cancelling a picker, loading defaults, switching actions and calling `ctx.updateParams()` do not trigger `paramsChange`.
+
+The example below clears the owning action’s output before displaying the new name. Changing `destination` leaves the name preview untouched.
 
 ~~~js
 export function main(ctx) {
@@ -483,50 +521,25 @@ export function main(ctx) {
 }
 ~~~
 
-Returning without output preserves the hook's previous output. Output calls append; `ctx.clearOutput()` clears the entire output area of the owning action. It is available in Python and Node.js hook entries. Selecting a new value supersedes the preceding invocation of the same hook; late messages and clear requests from it are ignored. Hooks require a compatible, ready environment and have a 30-second timeout. Running the action remains a separate user interaction.
+Returning without output preserves previous output. Output calls append. Python and Node.js hooks can clear the action’s entire output area with `ctx.clearOutput()`. A new invocation of the same handler supersedes the previous one. ToolDeck ignores late messages and clear requests from the superseded invocation.
 
-### `actionOpen`
+### `onOpen` and `onClose`
 
-Receives the incoming form snapshot. To greet on opening, check the action ID and call `ctx.log`; see [Greeting on open](../examples/node-example/lifecycle.mjs).
+Switching actions, selecting another tool, or leaving and returning to the Actions tab triggers the corresponding handlers. Editing parameters or reselecting the visible action does not. The [Greeting on open](../examples/node-example/greet-on-open.mjs) example uses the same entry for `onOpen` and **Run**.
 
-### `actionClose`
+The close handler receives the outgoing action’s last form snapshot. Its output belongs to that action, and ToolDeck ignores its form updates. The open handler receives the incoming action’s form snapshot. ToolDeck schedules close before open, without waiting for the close script to finish. Leaving the page cancels pending parameter-change hooks and discards their late updates.
 
-Receives the outgoing page’s last form snapshot. Use it to save page state; its `updateParams` writes are ignored. It is not a task-finish or application-shutdown event.
+Switching tools during a run still triggers page events and allows the task to continue. A close handler must leave resources needed by the running task intact. Application shutdown does not guarantee a close event.
 
-### `actionReset`
+### `onReset`
 
-Triggered by a manual click on Reset after the form and output have been cleared. `ctx.params` contains restored defaults, with dynamic options and visibility overrides removed. The hook can report reset completion or initialize fields through `ctx.updateParams`. Navigation, importing a tool, `ctx.clearOutput()` and `ctx.updateParams()` do not trigger this event. Hooks require a ready environment; Reset is disabled while the tool is running.
-
-~~~yaml
-hooks:
-  onReset: { event: actionReset, entry: reset.mjs }
-~~~
-
-~~~js
-export function main(ctx, event) {
-  ctx.log("Form reset");
-}
-~~~
-
-### Lifecycle rules and declaration example
-
-Declare `actionOpen` to run when an action becomes visible and `actionClose` when it is left. This includes switching the action selector, selecting another sidebar tool, or leaving and returning to the Actions tab. Editing a parameter or selecting the already visible action leaves its lifecycle unchanged. Only installed tools compatible with the current platform run hooks. If an environment becomes ready while its action is visible, that action receives an open event.
-
-~~~yaml
-hooks:
-  onOpen: { event: actionOpen, entry: lifecycle.mjs }
-  onClose: { event: actionClose, entry: lifecycle.mjs }
-~~~
-
-Read the action ID from `ctx.actionId` and the event name from `event.type`. Lifecycle events have no `changedKeys` and cannot declare `paramKeys`. Close receives the outgoing action’s last form snapshot; open receives the incoming action’s snapshot. Leaving schedules close before opening the next action, but navigation does not wait for the script to finish. Close output belongs to the outgoing action; its form patches are ignored. These events describe in-app navigation and are not a shutdown callback. See the [Node.js lifecycle example](../examples/node-example/lifecycle.mjs).
-
-Page open/close and task start/finish are independent. Switching tools during a run still triggers page lifecycle hooks without stopping the task. Close hooks must not cancel the task or release resources it is using. Pending `paramsChange` hooks are cancelled on leaving the page and their late updates are ignored.
+After a manual reset, `ctx.params` contains the restored defaults. ToolDeck has removed dynamic options and visibility overrides and cleared prior output. A handler can report completion or initialize fields using `ctx.updateParams()`. Navigation, importing a tool, `ctx.clearOutput()` and `ctx.updateParams()` do not trigger this event. **Reset** is disabled while the tool is running.
 
 <a id="session-state"></a>
 
 ## 11. Navigation, reset and output order
 
-Each action retains its form and latest run output when switching actions or tools during the current app session. **Reset** restores the current action's manifest defaults, removes dynamic form overrides, and clears its run and hook output without affecting other actions. It cancels that action's pending hooks and ignores their late replies; After clearing, a manual reset triggers `actionReset` with the restored default form; it does not trigger `paramsChange`, `actionOpen` or `actionClose`. Reset is disabled while the tool has a running task. Saved tool files and on-disk logs are not removed.
+Each action retains its form and latest run output when switching actions or tools during the current app session. **Reset** restores the current action's manifest defaults, removes dynamic form overrides, and clears its run and hook output without affecting other actions. ToolDeck cancels pending hooks for that action and ignores their late replies. It then sends `reset` with the restored form to the action’s `onReset` handlers. Resetting does not trigger `paramsChange`, `open` or `close`. **Reset** is disabled while the tool has a running task. Saved tool files and on-disk logs remain in place.
 
 The frontend displays logs, ordinary results, tables and completion messages from hooks and actions together in the order it receives them. Each message shows its receipt time. Messages received in the same millisecond retain their order. Progress and links use separate controls. A collapsible section stays in its original position as new fragments are appended.
 
@@ -578,7 +591,7 @@ config/*.json
 ### Import precedence
 
 1. **Built-in exclusions** take priority. If a referenced file is excluded by a system rule or missing from the ZIP, ToolDeck rejects the import and reports the path and reason. Use file paths relative to the tool root.
-2. **The root `manifest.yaml` and its direct references** are protected from custom exclusions, including rules that match a parent directory. This covers `icon`, `dependencies.file`, `dependencies.lockfile`, `actions.*.entry`, `hooks.*.entry` and every language variant of `docs[].path`.
+2. **The root `manifest.yaml` and its direct references** are protected from custom exclusions, including rules that match a parent directory. This covers `icon`, `dependencies.file`, `dependencies.lockfile`, `actions.*.entry`, all hook entries under each action (`onOpen`, `onClose`, `onReset` and `onParamsChange`) and every language variant of `docs[].path`.
 3. **`.tooldeckignore`** controls all other files. ToolDeck includes files by default.
 
 For example, `*.txt` keeps a declared `requirements.txt`. A `docs/` rule keeps each declared guide while excluding other files in that directory. Check that your patterns allow indirectly referenced resources such as modules loaded by scripts and images linked from Markdown.

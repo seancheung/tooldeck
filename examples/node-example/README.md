@@ -1,17 +1,15 @@
 # Node.js Example
 
-After importing the example, click **Install** to prepare its Node.js environment. Then set the greeting prefix and uppercase option in **Tool settings** and choose an action:
+This example uses Host API 1.2.0 and Node.js 22. After importing the example, click **Install** to prepare its Node.js environment. Then set the greeting prefix and uppercase option in **Tool settings** and choose an action.
 
 - **Preview greeting** takes a name and shows the greeting as structured output and a log entry.
-- **Greeting on open** automatically logs a greeting when selected, using the `actionOpen` hook in `lifecycle.mjs`. No click on **Run** is needed. It respects the greeting prefix and uppercase settings. Leaving and returning triggers the greeting again; clicking **Run** also prints it through `greet-on-open.mjs`.
+- **Greeting on open** logs a greeting each time you select it. Its `onOpen` hook and **Run** both call `greet-on-open.mjs`. The hook clears previous output before printing the greeting.
 - **Save greeting** writes the greeting to a new UTF-8 file. Select a destination in an existing directory. The result includes links to the file and its directory.
 - **Show table** lists this guide and the tool directory as clickable rows and shows the guide size in bytes.
 - **Inspect a folder** lists its regular files in a dropdown. Changing the folder keeps the previous filename when available or selects the first file. An empty folder hides the dropdown and clears the selection. Run the action to see the selected file's size and link.
 
-Each entry exports its own main(ctx) function. See manifest.yaml for the Node.js version requirement.
+## Try the action hooks
 
-Switch between actions or tools, or leave and return to the Actions tab, to try the lifecycle hooks. The example clears that action’s entire output area, then logs the event and action ID.
+Select **Save greeting** and try **Reset**. Switch to **Show table** and back. Only **Save greeting** binds `lifecycle.mjs` to `onOpen`, `onClose` and `onReset`. The script receives `open`, `close` and `reset` respectively in `event.type`. Each call clears the output for **Save greeting** and logs the event and action ID. **Show table** has no automatic hooks.
 
-To try the parameter hook, choose **Preview greeting** or **Save greeting**, edit **Name**, then press Tab. The hook clears the action’s entire output area before displaying the new name. Clearing the name leaves that output area empty. The **Run** button still runs the selected action separately.
-
-Click **Reset** to restore default parameters and clear the output. The `actionReset` hook then logs the event and action ID.
+Choose **Preview greeting** or **Save greeting**, edit **Name**, then press Tab. Each action binds `preview-name.mjs` to its own `onParamsChange` event. The hook clears the selected action’s output before displaying the new name. Clearing the name leaves the output empty. Changing **Destination** leaves the name preview untouched.

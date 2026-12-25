@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::HashSet, fs, path::{Path, PathBuf}};
 
-pub const HOST_API_VERSION: &str = "1.1.0";
+pub const HOST_API_VERSION: &str = "1.2.0";
 
 pub type Result<T> = std::result::Result<T, String>;
 pub fn error(e: impl std::fmt::Display) -> String { e.to_string() }
@@ -19,7 +19,7 @@ pub struct Config {
     #[serde(default)] pub uv_path: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub manifest_version: u32,
@@ -34,13 +34,9 @@ pub struct Manifest {
     pub dependencies: Option<Dependencies>,
     #[serde(default)] pub settings: Map<String, Value>,
     pub actions: Map<String, Value>,
-    #[serde(default)] pub hooks: std::collections::BTreeMap<String, Hook>,
     #[serde(default)] pub docs: Vec<Document>,
 }
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Hook { pub event: String, pub entry: String, pub param_keys: Option<Vec<String>> }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Runtime { pub kind: String, pub version: String, pub source: String }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Platform { pub os: String, pub arch: Option<Vec<String>> }
@@ -74,6 +70,15 @@ impl From<String> for ImportError {
 impl From<&str> for ImportError {
     fn from(message: &str) -> Self { Self::Message(message.into()) }
 }
+impl ImportError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Message(message) => message,
+            Self::IncompatibleHostApi { required, current, .. } =>
+                format!("This tool requires host API {required}. Current host API: {current}."),
+        }
+    }
+}
 
 pub fn valid_tool_id(id: &str) -> bool {
     !matches!(id, "" | "." | "..") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
@@ -83,19 +88,26 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     read_manifest_for(dir, "en")
 }
 pub fn read_manifest_for(dir: &Path, locale: &str) -> Result<Manifest> {
-    let text = fs::read_to_string(dir.join("manifest.yaml")).map_err(error)?;
-    let raw: Value = serde_yaml::from_str(&text).map_err(error)?;
-    let m = parse_import_manifest(raw, locale).map_err(|err| match err {
-        ImportError::Message(message) => message,
-        ImportError::IncompatibleHostApi { required, current, .. } =>
-            format!("This tool requires host API {required}. Current host API: {current}."),
-    })?;
+    load_manifest(dir, locale).map_err(ImportError::into_message)
+}
+
+pub fn manifest_data(dir: &Path) -> Result<Value> {
+    let text = fs::read_to_string(dir.join("manifest.yaml")).map_err(|e| format!("Cannot read manifest.yaml: {e}"))?;
+    serde_yaml::from_str(&text).map_err(|e| format!("Invalid manifest.yaml: {e}"))
+}
+
+pub fn load_manifest(dir: &Path, locale: &str) -> std::result::Result<Manifest, ImportError> {
+    let m = parse_import_manifest(manifest_data(dir)?, locale)?;
     validate_manifest_entries(dir, &m)?;
     Ok(m)
 }
 
 pub fn parse_import_manifest(raw: Value, locale: &str) -> std::result::Result<Manifest, ImportError> {
-    let m: Manifest = serde_json::from_value(crate::locale::localize_manifest(raw, locale)?).map_err(error)?;
+    if raw.get("hooks").is_some() {
+        return Err("Declare hooks on individual actions. Root-level hooks are unsupported.".into());
+    }
+    let m: Manifest = serde_json::from_value(crate::locale::localize_manifest(raw, locale)?)
+        .map_err(|e| format!("Invalid manifest.yaml: {e}"))?;
     if m.manifest_version != 1 { return Err("Only manifestVersion 1 is supported".into()); }
     let _: node_semver::Version = m.version.parse().map_err(|e| format!("Invalid tool version: {e}"))?;
     if !valid_tool_id(&m.id) { return Err("Invalid tool ID".into()); }
@@ -110,6 +122,51 @@ pub fn parse_import_manifest(raw: Value, locale: &str) -> std::result::Result<Ma
     Ok(m)
 }
 
+// Indices are local to an action and event. A shared entry file is never an identifier.
+pub struct ActionHook<'a> {
+    pub event: &'static str,
+    pub index: usize,
+    pub entry: &'a str,
+    pub param_keys: Option<Vec<&'a str>>,
+}
+
+pub fn action_hooks<'a>(id: &str, action: &'a Value) -> Result<Vec<ActionHook<'a>>> {
+    let mut hooks = Vec::new();
+    for (field, event) in [
+        ("onOpen", "open"), ("onClose", "close"),
+        ("onReset", "reset"), ("onParamsChange", "paramsChange"),
+    ] {
+        let Some(value) = action.get(field) else { continue };
+        let handlers = value.as_array().filter(|items| !items.is_empty())
+            .ok_or_else(|| format!("Expected a nonempty hook array at {id}.{field}"))?;
+        for (index, handler) in handlers.iter().enumerate() {
+            let invalid = || format!("Invalid hook: {id}.{field}[{index}]");
+            let handler = handler.as_object().ok_or_else(invalid)?;
+            let entry = handler.get("entry").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(invalid)?;
+            if handler.keys().any(|k| k != "entry" && k != "paramKeys") {
+                return Err(invalid());
+            }
+            let param_keys = if let Some(keys) = handler.get("paramKeys") {
+                let invalid_keys = || format!("Invalid paramKeys for hook {id}.{field}[{index}]");
+                let keys = keys.as_array().filter(|keys| event == "paramsChange" && !keys.is_empty())
+                    .ok_or_else(invalid_keys)?;
+                let mut seen = HashSet::new();
+                let mut names = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let name = key.as_str().ok_or_else(invalid_keys)?;
+                    if !seen.insert(name) || action["params"].get(name).is_none() {
+                        return Err(invalid_keys());
+                    }
+                    names.push(name);
+                }
+                Some(names)
+            } else { None };
+            hooks.push(ActionHook { event, index, entry, param_keys });
+        }
+    }
+    Ok(hooks)
+}
+
 pub fn validate_manifest_entries(dir: &Path, m: &Manifest) -> Result<()> {
     if let Some(platforms) = &m.platforms {
         if platforms.is_empty() { return Err("platforms cannot be empty".into()); }
@@ -119,6 +176,7 @@ pub fn validate_manifest_entries(dir: &Path, m: &Manifest) -> Result<()> {
         return Err("availableWhen applies only to action parameters".into());
     }
     validate_fields(&m.settings, matches!(m.runtime.kind.as_str(), "bash"|"powershell"))?;
+    let root = fs::canonicalize(dir).map_err(error)?;
     let mut entries = HashSet::new();
     for (key, action) in &m.actions {
         if !valid_key(key) { return Err(format!("Invalid action key: {key}")); }
@@ -126,17 +184,10 @@ pub fn validate_manifest_entries(dir: &Path, m: &Manifest) -> Result<()> {
         let file = fs::canonicalize(dir.join(entry)).map_err(|e| format!("Entry {entry}: {e}"))?;
         if !file.is_file() || !entries.insert(file) { return Err("Each action requires its own entry file".into()); }
         if let Some(fields) = action.get("params").and_then(Value::as_object) { validate_fields(fields, matches!(m.runtime.kind.as_str(), "bash"|"powershell"))?; }
-    }
-    for (id, hook) in &m.hooks {
-        if !valid_key(id) || !matches!(hook.event.as_str(), "paramsChange" | "actionOpen" | "actionClose" | "actionReset") { return Err(format!("Invalid hook: {id}")); }
-        let entry = fs::canonicalize(dir.join(&hook.entry)).map_err(error)?;
-        if Path::new(&hook.entry).is_absolute() || !entry.starts_with(fs::canonicalize(dir).map_err(error)?) || !entry.is_file() {
-            return Err(format!("Invalid hook entry: {}", hook.entry));
-        }
-        if let Some(keys) = &hook.param_keys {
-            let mut seen = HashSet::new();
-            if hook.event != "paramsChange" || keys.is_empty() || keys.iter().any(|key| !seen.insert(key) || !m.actions.values().any(|action| action["params"].get(key).is_some())) {
-                return Err(format!("Invalid paramKeys for hook {id}"));
+        for hook in action_hooks(key, action)? {
+            let entry = fs::canonicalize(dir.join(hook.entry)).map_err(|e| format!("Entry {}: {e}", hook.entry))?;
+            if Path::new(hook.entry).is_absolute() || !entry.starts_with(&root) || !entry.is_file() {
+                return Err(format!("Invalid hook entry: {}", hook.entry));
             }
         }
     }
@@ -298,6 +349,7 @@ pub fn version_matches(version: &str, range: &str) -> Result<bool> {
     let range: node_semver::Range = range.parse().map_err(error)?;
     Ok(range.satisfies(&version))
 }
+#[cfg(test)]
 pub fn read_json(path: &Path) -> Value { fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| serde_json::json!({})) }
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(error)?; }
@@ -308,6 +360,40 @@ pub fn python_venv(dir: &Path) -> PathBuf { dir.join(if cfg!(windows) { ".venv/S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_arrays_are_scoped_to_one_action_and_event() {
+        use serde_json::json;
+        let action = json!({
+            "params": {"name": {}, "folder": {}},
+            "onOpen": [{"entry":"shared.mjs"}],
+            "onParamsChange": [{"entry":"shared.mjs","paramKeys":["folder","name"]},{"entry":"other.mjs"}]
+        });
+        let hooks = action_hooks("preview", &action).unwrap();
+        assert_eq!(hooks.len(), 3);
+        assert_eq!((hooks[0].event, hooks[0].index), ("open", 0));
+        assert_eq!((hooks[1].event, hooks[1].index), ("paramsChange", 0));
+        assert_eq!(hooks[1].param_keys.as_deref(), Some(["folder","name"].as_slice()));
+        assert_eq!((hooks[2].event, hooks[2].index), ("paramsChange", 1));
+        assert_eq!(hooks[2].param_keys, None);
+        for declaration in [
+            json!([]), json!(null), json!({"entry":"a"}), json!([null]), json!(["a"]),
+            json!([{}]), json!([{"entry":"  "}]), json!([{"entry":"a","event":"open"}]),
+            json!([{"entry":"a","id":"other"}]), json!([{"entry":"a","paramKeys":null}]),
+            json!([{"entry":"a","paramKeys":[]}]), json!([{"entry":"a","paramKeys":"name"}]),
+            json!([{"entry":"a","paramKeys":["name","name"]}]), json!([{"entry":"a","paramKeys":[1]}]),
+        ] {
+            let mut invalid = action.clone();
+            invalid["onParamsChange"] = declaration;
+            assert!(action_hooks("preview", &invalid).is_err(), "{invalid}");
+        }
+        for field in ["onOpen","onClose","onReset"] {
+            let mut invalid = action.clone();
+            invalid[field] = json!([{"entry":"a","paramKeys":["name"]}]);
+            assert!(action_hooks("preview", &invalid).is_err());
+        }
+    }
+
     #[test] fn empty_condition_controls_required() {
         use serde_json::json;
         let mut fields = json!({"name":{"schema":{}}, "note":{"required":true,"schema":{"type":"string"},

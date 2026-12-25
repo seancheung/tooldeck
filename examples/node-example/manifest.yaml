@@ -3,7 +3,7 @@ id: org.tooldeck.node-example
 name: Node.js Example
 version: "1.0.0"
 description: Preview a greeting or save it to a file.
-hostApi: "^1.0.0"
+hostApi: "^1.2.0"
 
 # Omitting platforms allows all platforms and architectures.
 runtime:
@@ -35,8 +35,10 @@ settings:
 actions:
   greetOnOpen:
     name: Greeting on open
-    description: Select this action to receive a greeting from its actionOpen hook without clicking Run.
+    description: Select this action to receive a greeting without clicking Run.
     entry: greet-on-open.mjs
+    onOpen:
+      - entry: greet-on-open.mjs
     execution:
       timeoutSeconds: 30
 
@@ -49,6 +51,9 @@ actions:
   preview:
     name: Preview greeting
     entry: preview.mjs
+    onParamsChange:
+      - entry: preview-name.mjs
+        paramKeys: [name]
     execution:
       timeoutSeconds: 30
     params:
@@ -67,6 +72,15 @@ actions:
     name: Save greeting
     description: Choose a new file in an existing directory.
     entry: write.mjs
+    onOpen:
+      - entry: lifecycle.mjs
+    onClose:
+      - entry: lifecycle.mjs
+    onReset:
+      - entry: lifecycle.mjs
+    onParamsChange:
+      - entry: preview-name.mjs
+        paramKeys: [name]
     execution:
       timeoutSeconds: 30
     params:
@@ -96,6 +110,9 @@ actions:
   inspectFolder:
     name: Inspect a folder
     entry: inspect-folder.mjs
+    onParamsChange:
+      - entry: list-files.mjs
+        paramKeys: [folder]
     params:
       folder:
         schema: { type: string }
@@ -107,25 +124,6 @@ actions:
         required: true
         ui: { label: File, component: select }
         availableWhen: { op: notNull, key: folder }
-
-hooks:
-  onReset:
-    event: actionReset
-    entry: lifecycle.mjs
-  onOpen:
-    event: actionOpen
-    entry: lifecycle.mjs
-  onClose:
-    event: actionClose
-    entry: lifecycle.mjs
-  listFiles:
-    event: paramsChange
-    paramKeys: [folder]
-    entry: list-files.mjs
-  previewName:
-    event: paramsChange
-    paramKeys: [name]
-    entry: preview-name.mjs
 
 docs:
   - id: overview

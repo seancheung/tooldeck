@@ -3,6 +3,7 @@ import Checkbox from './components/ui/checkbox';
 import { useState } from 'react';
 import { Button } from './components/controls';
 import { useTranslator } from './i18n';
+import { actionHooks } from './actionHooks';
 import { WarningCircleIcon } from '@phosphor-icons/react';
 
 import type { Tool } from './types';
@@ -55,6 +56,8 @@ const labels = {
 export function ImportDialog({ details, busy, close, submit }: { details: ImportResult; busy: boolean; close: () => void; submit: (confirmation: ImportResult) => void }) {
   const tr = useTranslator();
   const m = details.manifest;
+  const hooks = Object.entries(m.actions).flatMap(([id, action]) =>
+    actionHooks(action).map(hook => ({ id, name: action.name, hook })));
   const [restoreSettings, setRestoreSettings] = useState(details.restoreSettings);
   const [title, confirm] = labels[details.versionChange ?? 'import'];
   return <Dialog closeLabel={tr("Cancel")} open onOpenChange={open => { if (!open && !busy) close(); }} closable={!busy} title={tr(title)} className="app-dialog" footer={<>
@@ -62,13 +65,22 @@ export function ImportDialog({ details, busy, close, submit }: { details: Import
     <Button variant="primary" className="primary compact" disabled={busy} onClick={() => submit({...details, restoreSettings})}>{busy ? tr("Importing…") : tr(confirm)}</Button>
   </>}>
     <div className="dialog-body"><h3>{m.name}</h3><p className="import-description">{m.description || tr("No description")}</p>
-      <dl className="import-details"><dt>{tr("Tool ID")}</dt><dd>{m.id}</dd><dt>{tr("Version")}</dt><dd>{details.previousVersion ? 'v' + details.previousVersion + ' → ' : ''}v{m.version}</dd><dt>{tr("Runtime")}</dt><dd>{m.runtime.kind} {m.runtime.version}</dd><dt>{tr("Package manager")}</dt><dd>{m.dependencies?.manager || tr("No dependencies required")}</dd><dt>{tr("Actions")}</dt><dd>{Object.values(m.actions).map(a => a.name).join(tr(", "))}</dd>{Object.keys(m.hooks ?? {}).length > 0 && <>
-        <dt>{tr("Automatic hooks")}</dt><dd>{Object.entries(m.hooks ?? {}).map(([id, hook]) => <div key={id}>{id} · {hook.event}{hook.event === 'paramsChange' && <> ({hook.paramKeys?.join(', ') ?? tr("All parameters")})</>}</div>)}</dd>
+      <dl className="import-details"><dt>{tr("Tool ID")}</dt><dd>{m.id}</dd><dt>{tr("Version")}</dt><dd>{details.previousVersion ? 'v' + details.previousVersion + ' → ' : ''}v{m.version}</dd><dt>{tr("Runtime")}</dt><dd>{m.runtime.kind} {m.runtime.version}</dd><dt>{tr("Package manager")}</dt><dd>{m.dependencies?.manager || tr("No dependencies required")}</dd><dt>{tr("Actions")}</dt><dd>{Object.values(m.actions).map(a => a.name).join(tr(", "))}</dd>{hooks.length > 0 && <>
+        <dt>{tr("Automatic hooks")}</dt>
+        <dd className="space-y-2">{hooks.map(({ id, name, hook }) =>
+          <div key={JSON.stringify([id, hook.event, hook.hookIndex])}>
+            {name} · {hook.field}
+            {hook.event === 'paramsChange' && <> ({hook.paramKeys?.join(tr(", ")) ?? tr("All parameters")})</>}
+            <code className="block select-text text-xs text-content-300">{hook.entry}</code>
+          </div>
+        )}</dd>
       </>}</dl>
       {restoreSettings != null && <div className="mt-4">
+        {details.versionChange && <p className="warning-text mb-2">{tr("ToolDeck could not read the saved settings. Keeping them may prevent the tool from loading.")}</p>}
         <Checkbox value={restoreSettings} disabled={busy} onChange={setRestoreSettings} label={tr("Restore previous settings")}/>
         <p className="hint">{tr("Uncheck to use defaults and delete the saved settings after a successful import.")}</p>
       </div>}
-      {details.previousVersion && <p className="hint">{tr("This replaces the tool files and keeps your settings. The installed environment is retained if the runtime and dependencies match.")}</p>}</div>
+      {details.versionChange && !details.previousVersion && <p className="warning-text">{tr("The installed version is unknown. This will replace the existing tool.")}</p>}
+      {details.versionChange && restoreSettings == null && <p className="hint">{tr("This replaces the tool files and keeps your settings. The environment is kept only if ToolDeck can verify that the runtime and dependencies match.")}</p>}</div>
   </Dialog>;
 }

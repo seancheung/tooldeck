@@ -18,7 +18,7 @@
 | [7. ctx 属性逐项说明](#ctx-properties) | 逐个解释输入、元数据和路径 |
 | [8. ctx 输出函数逐项说明](#ctx-output-functions) | log、json、progress、link、details、table |
 | [9. ctx 表单与输出控制](#ctx-controls) | updateParams 与 clearOutput |
-| [10. hook 分类与事件说明](#hooks) | paramsChange、actionOpen、actionClose、actionReset |
+| [10. 操作 Hook 与事件](#hooks) | onParamsChange、onOpen、onClose、onReset |
 | [11. 切换、重置与输出顺序](#session-state) | 状态保留、重置范围、消息排序 |
 | [12. 本地化与发布验证](#localization) | 语言回退、文档声明、发布检查 |
 
@@ -71,13 +71,12 @@ def main(ctx):
 | `version` | 是 | 工具自身的 SemVer 版本字符串，例如 `"1.2.0"`。 |
 | `description` | 否 | 工具名称下方的简短说明，支持多语言文本。 |
 | `icon` | 否 | 包内图片的相对路径；缺省时界面使用工具名称的首字符。 |
-| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `1.1.0`。 |
+| `hostApi` | 是 | 执行协议的 SemVer 版本范围，应包含当前版本 `1.2.0`。 |
 | `platforms` | 否 | 非空的平台对象列表，声明操作系统和架构，见下文。 |
 | `runtime` | 是 | 包含 `kind`、`version`（范围）和 `source` 的对象。 |
 | `dependencies` | 否 | 对应运行时的包管理器及依赖文件。 |
 | `settings` | 否 | 工具级持久设置的字段映射。 |
 | `actions` | 是 | 非空映射，键为操作 ID，值为操作声明。 |
-| `hooks` | 否 | 自动事件入口映射，详见“响应参数变化”。 |
 | `docs` | 否 | 包内 Markdown 文档列表，每项包含 `id`、`title`、`path`，可选填 `locale`。 |
 
 ### 身份、版本与包路径
@@ -94,6 +93,7 @@ def main(ctx):
 | `entry` | 是 | 包内入口文件；不同操作使用不同入口文件，可导入共享代码。 |
 | `description` | 否 | 操作说明，支持语言映射。 |
 | `params` | 否 | 该操作的参数字段映射，见表单声明。 |
+| `onParamsChange`、`onOpen`、`onClose`、`onReset` | 否 | 每个字段都是非空数组，用于声明[当前操作的 Hook](#hooks)。需要 Host API 1.2.0 及以上版本。 |
 | `execution.timeoutSeconds` | 否 | 超时秒数；零或省略表示不设置工具定义的超时。 |
 
 ### 运行时和安装配置
@@ -104,6 +104,8 @@ def main(ctx):
 | `platforms` | 省略表示支持所有平台，也可列出 `{os: linux, arch: [amd64, arm64]}` 等条目。操作系统可选 `windows`、`macos`、`linux`。省略 `arch` 表示支持该系统的所有架构。 |
 | `runtime` | 选择 `python`、`nodejs`、`bash` 或 `powershell`，声明 SemVer 版本范围和 `source: system`。PowerShell 使用 `pwsh`。 |
 | `dependencies` | Python 使用 `{manager: pip, file: requirements.txt}`。即使省略依赖声明，uv 也会创建独立的 `.venv`。Node.js 使用 `{manager: npm, file: package.json}`，可选填 `lockfile: package-lock.json`。将声明的文件放在工具包根目录。 |
+
+导入时，ToolDeck 会拒绝 `hostApi` 范围不包含当前 Host API 版本的工具包。加载工具库时，已导入但不兼容的工具仍会显示在列表中，详情页会显示要求的版本范围和当前版本。ToolDeck 会阻止该工具运行操作、触发 Hook 和安装依赖。其他工具照常加载。
 
 <a id="forms"></a>
 
@@ -134,7 +136,7 @@ def main(ctx):
 | `number` | 数值输入。整数使用 `type: integer`，允许小数使用 `number`。清空后移除该输入值。 |
 | `checkbox` | 布尔开关。如果脚本要求未操作时也收到明确的 false，请设置 `default: false`。 |
 | `select` | 按 `schema.enum` 的顺序显示选项，`ui.placeholder` 仅在未选择时显示。`ui.options` 可为每个枚举值指定一个标签。脚本收到原始 JSON 值。非必填且无默认选项时可清空，清空后不提交该字段。 |
-| `select` 配合 `multiple: true` | 需要 `hostApi: "^1.1.0"`。使用 `type: array`，在 `schema.items.enum` 中声明选项。`ui.options` 可为每一项设置标签。脚本按选择顺序收到原始值数组。必填或有非空默认选择时至少保留一项。其他情况可清空，提交 `[]`。 |
+| `select` 配合 `multiple: true` | 需要 Host API 1.1.0 及以上版本。使用 `type: array`，在 `schema.items.enum` 中声明选项。`ui.options` 可为每一项设置标签。脚本按选择顺序收到原始值数组。必填或有非空默认选择时至少保留一项。其他情况可清空，提交 `[]`。 |
 | `tags` | 字符串数组，元素声明为 `items: {type: string}`。在多行编辑框中输入 JSON 数组，例如 `["draft", "review"]`。 |
 | `file` | 单路径字符串，支持手动输入或浏览。`mode: open` 选择输入文件，`save` 打开保存对话框。保存时，若文件名没有扩展名，会补上首个筛选器的首个后缀。 |
 | `file` 配合 `multiple: true` | 仅支持 open 模式。再次选择会追加路径、去重并保留选择顺序，列表中的文件可逐个移除。 |
@@ -209,7 +211,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 | 分类 | 属性 | 类型 | 含义 |
 | --- | --- | --- | --- |
-| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | 宿主 API 版本，当前为 `1.1.0`。 |
+| 调用身份 | [`ctx.apiVersion`](#ctx-property-apiVersion) | 字符串 | Host API 版本，当前为 `1.2.0`。 |
 | 调用身份 | [`ctx.runId`](#ctx-property-runId) | 字符串 | 本次调用的 ID；hook 有独立的运行 ID。 |
 | 调用身份 | [`ctx.toolId`](#ctx-property-toolId) | 字符串 | 清单声明的工具 ID。 |
 | 调用身份 | [`ctx.toolVersion`](#ctx-property-toolVersion) | 字符串 | 清单声明的工具版本。 |
@@ -229,7 +231,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 | 结果与展示 | [`ctx.link(link)`](#ctx-link) | 添加链接，传入 `{kind, target, label?}`。`kind` 为 `file`、`directory` 或 `url`；文件系统路径须为绝对路径，网址须使用 HTTP(S)。 |
 | 结果与展示 | [`ctx.table(table)`](#ctx-table) | 输出 `{columns, rows}`。列包含唯一的 `key` 字符串和可选的 `label` 字符串；每行是对象。详见下方表格说明。 |
 | 结果与展示 | [`ctx.details(section)`](#ctx-details) | 向折叠区追加文本，传入 `{id, title, text}`。同一次调用中，相同 ID 的文本追加到同一折叠区。 |
-| 表单与输出控制 | [`ctx.updateParams(patch)`](#ctx-updateparams) | 更新所属操作的表单值或展示属性。操作和 hook 均可调用；过期 hook 及 `actionClose` 的表单更新会被忽略。详见后文表单更新说明。 |
+| 表单与输出控制 | [`ctx.updateParams(patch)`](#ctx-updateparams) | 更新所属操作的表单值或展示属性。操作和 hook 均可调用；过期 hook 及 `close` 的表单更新会被忽略。详见后文表单更新说明。 |
 | 表单与输出控制 | [`ctx.clearOutput()`](#ctx-clearoutput) | 清空所属操作的整个输出区，不重置表单或停止任务。 |
 
 上表的对象写法用于说明字段，并非 Python 调用语法。Python 应传入字典，例如 `ctx.progress({"value": 1, "total": 2})`。这些输出函数用于发送事件，不返回服务结果或更新后的表单值。
@@ -260,7 +262,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 ### `ctx.apiVersion`
 
-执行协议版本，当前为 `1.1.0`。它与工具包的 `version` 不同；清单的 `hostApi` 声明兼容的协议范围。
+执行协议版本，当前为 `1.2.0`。工具包的 `version` 独立管理，清单的 `hostApi` 声明兼容的协议范围。
 
 <a id="ctx-property-runId"></a>
 
@@ -272,7 +274,7 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 ### `ctx.actionId`
 
-当前调用所属的操作键。hook 在工具级声明；需要只对特定操作响应时，判断此值，例如 `ctx.actionId === "greetOnOpen"`。
+本次调用所属的操作 ID。多个操作复用同一个 Hook 脚本时，脚本可以通过 `ctx.actionId` 识别调用方。
 
 <a id="ctx-property-toolId"></a>
 
@@ -299,6 +301,8 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 工具的持久数据目录位于 `tools/<id>/.tooldeck/data/`。ToolDeck 在执行操作或 hook 前创建该目录。Python 和 Node.js 通过 `ctx.paths.data` 访问，Bash 和 PowerShell 通过 `TOOLDECK_DATA_DIR` 访问。请使用宿主提供的路径保存会话、缓存和其他跨调用状态。用户指定的最终产物位置应从操作参数获取。
 
 升级、覆盖安装、降级和卸载环境都会保留运行数据。删除工具时，用户可以单独勾选删除运行数据。重新导入同一 ID 的工具后，保留的数据直接可用，与是否恢复工具设置无关。
+
+用户也可以在工具空闲时从右上角菜单选择**清理运行数据**。确认后，ToolDeck 会清空此工具的 `.tooldeck/data/` 并保留空目录，工具设置和依赖环境保持不变。操作和 Hook 应能在目录为空时初始化所需的文件和子目录。
 
 <a id="ctx-property-paths-temp"></a>
 
@@ -449,32 +453,66 @@ ctx.log("Output cleared");
 
 <a id="hooks"></a>
 
-## 10. hook 分类与事件说明
+## 10. 操作 Hook 与事件
 
-| 事件 | 触发时机 | 事件参数 |
+在需要自动执行脚本的操作下声明 Hook。使用 Hook 的工具包在清单中填写 `hostApi: "^1.2.0"`。导入确认弹窗会列出各个操作自动执行的脚本。
+
+| `actions.<id>` 下的字段 | 脚本收到的 `event.type` | 触发时机 |
 | --- | --- | --- |
-| `paramsChange` | 用户提交参数变化 | `type`、`changedKeys`；支持 `paramKeys` 过滤 |
-| `actionOpen` | 进入操作页面，或当前页面的环境安装就绪 | 仅 `type`，不允许 `paramKeys` |
-| `actionClose` | 离开操作页面 | 仅 `type`，不允许 `paramKeys` |
-| `actionReset` | 手动点击重置按钮，完成表单和输出重置后 | 仅 `type`，不允许 `paramKeys` |
+| `onParamsChange` | `paramsChange` | 用户提交匹配的参数变化。 |
+| `onOpen` | `open` | 进入操作页面，或页面可见时该操作的环境安装就绪。 |
+| `onClose` | `close` | 用户离开操作页面。 |
+| `onReset` | `reset` | 用户点击**重置**，宿主完成表单和输出重置后。 |
 
-### `paramsChange`
+四个字段均可省略，填写时必须使用非空数组。每一项都要用 `entry` 指定相对于工具包根目录的入口文件。只有 `onParamsChange` 的数组项可选填 `paramKeys`。宿主根据字段名确定事件类型，按操作、事件和数组中的位置区分每个处理器。
 
-在与 `actions` 同级的 `hooks` 中声明自动执行的入口。用户提交参数变化时，宿主调用匹配的入口；导入确认弹窗会列出这些自动执行项。以下配置来自 [Node.js 示例](../examples/node-example/preview-name.mjs)：
+同一事件可以注册多个处理器，不同操作和事件也可以分别引用同一个脚本。每项声明独立生效。下面的配置节选自 [Node.js 示例](../examples/node-example/manifest.yaml)。两个操作都用 [preview-name.mjs](../examples/node-example/preview-name.mjs) 监听各自的 `name` 参数，只有 `write` 在打开、离开和重置时调用 [lifecycle.mjs](../examples/node-example/lifecycle.mjs)。
 
 ~~~yaml
-hooks:
-  previewName:
-    event: paramsChange
-    entry: preview-name.mjs
-    paramKeys: [name]
+hostApi: "^1.2.0"
+actions:
+  preview:
+    name: Preview greeting
+    entry: preview.mjs
+    params:
+      name:
+        schema: { type: string }
+    onParamsChange:
+      - entry: preview-name.mjs
+        paramKeys: [name]
+  write:
+    name: Save greeting
+    entry: write.mjs
+    params:
+      name:
+        schema: { type: string }
+      destination:
+        schema: { type: string }
+    onParamsChange:
+      - entry: preview-name.mjs
+        paramKeys: [name]
+    onOpen:
+      - entry: lifecycle.mjs
+    onClose:
+      - entry: lifecycle.mjs
+    onReset:
+      - entry: lifecycle.mjs
 ~~~
 
-每个 hook 需要唯一 ID、事件名和相对于包根目录的入口文件。监听参数编辑使用 `paramsChange`。可选的 `paramKeys` 仅用于此事件，宿主在启动进程前按操作参数名过滤。省略时监听所有操作参数；填写时至少指定一个键，各键不能重复，且必须在至少一个操作中声明。修改工具设置不会触发此事件。
+### 处理器参数
+
+Node.js 导出 `main(ctx, event)`，Python 定义 `main(ctx, event)`。事件对象包含 `type`，只有 `paramsChange` 事件还包含实际变化的参数名数组 `changedKeys`。Bash 和 PowerShell 从 `TOOLDECK_EVENT` 读取同一事件的 JSON。复用脚本时，可通过 `ctx.actionId` 或 `TOOLDECK_ACTION_ID` 识别操作。
+
+Hook 收到的是应用默认值后的操作表单快照，此时必填字段可能尚未填全。每个处理器都需要兼容且已就绪的运行环境，超时为 30 秒。用户点击**运行**时单独执行正式操作。
+
+### `onParamsChange`
+
+省略 `paramKeys` 时监听当前操作的全部参数。填写时必须提供非空数组，键名不能重复，且每个键都必须在当前操作的 `params` 中声明。宿主在启动脚本前按实际变化的参数名过滤。其他操作的同名参数和工具设置都不会触发此处理器。
 
 - 单行、多行、密码、数字、JSON 和 tags 输入框在离焦时提交。手动输入文件或目录路径也遵循此规则。改完又改回原值，离焦时不会触发。
-- 下拉框、复选框、对话框确认选择及多选文件移除会立即提交。取消选择、填充默认值和切换操作不会触发 `paramsChange`。
-- Node.js 导出 `main(ctx, event)`，Python 定义 `main(ctx, event)`。Bash 和 PowerShell 从 `TOOLDECK_EVENT` 环境变量读取 JSON 事件，用标准输出和标准错误输出文本。事件包含 `type: "paramsChange"` 和实际变化的参数名数组 `changedKeys`。`ctx.actionId` 标识当前操作，`ctx.params` 包含当前表单值及默认值，其他必填字段此时可能尚未填写。
+- 下拉框、复选框、对话框确认选择及多选文件移除会立即提交。取消选择、填充默认值、切换操作和调用 `ctx.updateParams()` 都不会触发 `paramsChange`。
+
+下面的脚本会先清空所属操作的输出区，再显示新名字。修改 `destination` 不会影响名字预览。
 
 ~~~js
 export function main(ctx) {
@@ -483,50 +521,25 @@ export function main(ctx) {
 }
 ~~~
 
-直接返回时，历史输出保留；再次输出时，内容追加。Python 和 Node.js 的 hook 可调用 `ctx.clearOutput()`，清空所属操作的整个输出区。再次触发同一个 hook 后，宿主忽略上一次调用迟到的输出和清空请求。hook 需要兼容且已就绪的运行环境，超时为 30 秒。正式操作仍由用户点击运行来启动。
+直接返回时，历史输出保留。再次输出时，内容追加。Python 和 Node.js 的 Hook 可调用 `ctx.clearOutput()` 清空所属操作的整个输出区。再次触发同一处理器后，宿主会忽略上一次调用迟到的输出和清空请求。
 
-### `actionOpen`
+### `onOpen` 与 `onClose`
 
-进入时接收当前表单快照。需要打开即问候时，在 hook 中判断操作 ID 并调用 `ctx.log`；示例见 [Greeting on open](../examples/node-example/lifecycle.mjs)。
+切换操作、选择其他工具，以及离开或返回“操作”标签页时，宿主会调用相应的处理器。编辑参数或重复选择当前操作不会重复触发。[Greeting on open 示例](../examples/node-example/greet-on-open.mjs) 为 `onOpen` 和**运行**按钮复用了同一个入口。
 
-### `actionClose`
+关闭处理器收到离开前的表单快照。输出归属原操作，宿主忽略对表单的写回。打开处理器收到进入时的表单快照。切换时先调度原操作的关闭，再调度新操作的打开，无需等待关闭脚本执行完毕。离开页面时，宿主取消尚未完成的参数变化处理器并忽略迟到的更新。
 
-离开时接收旧页面最后的表单快照。可用于保存页面状态；其 `updateParams` 写回会被忽略。它不是任务结束或应用退出事件。
+运行中切换工具仍会触发页面事件，原任务会继续执行。关闭处理器应保留任务仍在使用的资源。退出应用时不保证触发关闭事件。
 
-### `actionReset`
+### `onReset`
 
-用户手动点击重置按钮后触发。`ctx.params` 是重置后的默认参数快照，动态选项与显隐修改已移除，旧输出已清空。hook 可以输出重置提示或通过 `ctx.updateParams` 初始化表单。切换页面、导入工具、调用 `ctx.clearOutput()` 或 `ctx.updateParams()` 不会触发此事件。工具环境须已就绪；运行期间重置按钮不可用。
-
-~~~yaml
-hooks:
-  onReset: { event: actionReset, entry: reset.mjs }
-~~~
-
-~~~js
-export function main(ctx, event) {
-  ctx.log("Form reset");
-}
-~~~
-
-### 生命周期规则与声明示例
-
-操作显示时触发 `actionOpen`，离开时触发 `actionClose`。切换操作下拉框、从左侧选择另一个工具，以及离开或返回“操作”标签页，都遵循这条规则。编辑参数或重复选择当前操作不会重复触发生命周期事件。只有已安装且兼容当前平台的工具才执行 hook。如果当前操作仍然可见，安装成功后会触发一次打开事件。
-
-~~~yaml
-hooks:
-  onOpen: { event: actionOpen, entry: lifecycle.mjs }
-  onClose: { event: actionClose, entry: lifecycle.mjs }
-~~~
-
-通过 `ctx.actionId` 读取操作 ID，通过 `event.type` 区分事件。这两个事件没有 `changedKeys`，也不能配置 `paramKeys`。关闭事件收到离开前的表单快照，打开事件收到进入时的快照。切换时先调度旧操作的关闭，再调度新操作的打开；页面切换不等待脚本执行完毕。关闭事件的输出归属旧操作，对表单的写回会被忽略。这两个事件用于应用内导航，不保证在退出应用时执行。可参考 [Node.js 生命周期示例](../examples/node-example/lifecycle.mjs)。
-
-页面的打开、关闭与任务的开始、结束相互独立。运行中切换工具仍会触发页面生命周期 hook，但不会停止任务。关闭 hook 不应取消运行任务或清理任务仍在使用的资源；离开页面时尚未完成的 `paramsChange` hook 会被取消，其迟到的更新会被忽略。
+用户手动重置后，`ctx.params` 包含恢复后的默认值。此时宿主已移除动态选项和显隐修改，旧输出已清空。处理器可以输出重置提示或通过 `ctx.updateParams()` 初始化表单。切换页面、导入工具、调用 `ctx.clearOutput()` 或 `ctx.updateParams()` 都不会触发此事件。工具运行期间**重置**按钮不可用。
 
 <a id="session-state"></a>
 
 ## 11. 切换、重置与输出顺序
 
-在本次应用会话内，切换操作或工具会保留每个操作的表单和最近一次运行输出。点击“重置”会恢复当前操作在清单中声明的默认值、移除动态表单修改，并清空该操作的运行和 hook 输出，不影响其他操作。重置会取消该操作尚未完成的 hook 并忽略迟到的回复；手动重置完成后会触发 `actionReset`，传入恢复默认值后的表单；不会触发 `paramsChange`、`actionOpen` 或 `actionClose`。工具有任务运行时不可重置。重置不会删除工具生成的文件或磁盘日志。
+在本次应用会话内，切换操作或工具会保留每个操作的表单和最近一次运行输出。点击**重置**会恢复当前操作在清单中声明的默认值、移除动态表单修改，并清空该操作的运行和 Hook 输出，不影响其他操作。宿主取消该操作尚未完成的 Hook 并忽略迟到的回复，随后向当前操作的 `onReset` 处理器发送 `reset` 事件，传入恢复默认值后的表单。重置不会触发 `paramsChange`、`open` 或 `close`。工具有任务运行时不可重置。重置不会删除工具生成的文件或磁盘日志。
 
 前端按接收顺序混排 hook 与正式操作的日志、普通输出、表格和完成提示，并显示接收时间。同一毫秒内收到的消息也保持先后顺序。进度条和链接单独展示。折叠区保留在首次出现的位置，后续片段追加到该区。
 
@@ -578,7 +591,7 @@ config/*.json
 ### 导入优先级
 
 1. **系统排除规则**优先级最高。如果清单引用的路径命中系统排除规则，或 ZIP 中缺少引用的文件，ToolDeck 会拒绝导入，提示文件路径和原因。请使用工具根目录内的相对文件路径。
-2. **根目录的 `manifest.yaml` 和直接引用的文件**始终保留，包括 `icon`、`dependencies.file`、`dependencies.lockfile`、`actions.*.entry`、`hooks.*.entry` 和所有语言版本的 `docs[].path`。即使自定义规则排除了整个父目录，ToolDeck 也会导入这些文件。
+2. **根目录的 `manifest.yaml` 和直接引用的文件**始终保留，包括 `icon`、`dependencies.file`、`dependencies.lockfile`、`actions.*.entry`、各操作的 `onOpen`、`onClose`、`onReset` 和 `onParamsChange` 数组中的全部入口，以及所有语言版本的 `docs[].path`。即使自定义规则排除了整个父目录，ToolDeck 也会导入这些文件。
 3. **`.tooldeckignore`** 决定其余文件的取舍。默认导入没有命中排除规则的文件。
 
 例如，`*.txt` 不会排除已声明的 `requirements.txt`。`docs/` 会保留清单中列出的每份指南，跳过该目录中的其他文件。脚本间接加载的模块、文档引用的图片等资源需要自行确保未被排除。

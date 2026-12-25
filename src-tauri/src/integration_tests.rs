@@ -59,6 +59,108 @@ fn application_and_tool_log_cleanup_are_independent() {
 }
 
 #[test]
+fn clear_data_empties_only_the_selected_tools_data_even_if_it_cannot_load() {
+    let (config, id) = fixture("node-example");
+    let root = Path::new(&config.data_dir);
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let data = dir.join(".tooldeck/data");
+    storage::clear_data(&config, &id).unwrap();
+    assert!(data.is_dir());
+    fs::create_dir_all(data.join("history/.cache")).unwrap();
+    fs::write(data.join("session.json"), "private session").unwrap();
+    fs::write(data.join("history/.cache/sample"), "cache").unwrap();
+    let preserved = [
+        dir.join(".tooldeck/settings.json"), dir.join(".tooldeck/logs/2026-12-01.log"),
+        dir.join(".tooldeck/installed.json"), dir.join("node_modules/lib/index.js"),
+        root.join("tools/other/.tooldeck/data/history"), root.join("output.txt"),
+    ];
+    for path in &preserved {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "{}").unwrap();
+    }
+    let manifest = dir.join("manifest.yaml");
+    let mut raw = manifest_data(&dir).unwrap();
+    raw["hostApi"] = json!("^99.0.0");
+    fs::write(&manifest, serde_yaml::to_string(&raw).unwrap()).unwrap();
+    assert!(storage::list(&config).unwrap()[0].issue.is_some());
+    storage::clear_data(&config, &id).unwrap();
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+    assert_eq!(manifest_data(&dir).unwrap(), raw);
+    assert!(dir.join("preview.mjs").is_file() && dir.join(".tooldeck/package.json").is_file());
+    for path in &preserved { assert_eq!(fs::read_to_string(path).unwrap(), "{}"); }
+    let logs = application_log(&config);
+    assert!(logs.contains(&format!("Cleared run data tool={id}")));
+    assert!(!logs.contains("session.json") && !logs.contains("private session"));
+    storage::clear_data(&config, &id).unwrap();
+    assert!(storage::clear_data(&config, "../other").is_err());
+    assert!(storage::clear_data(&config, "other").is_err());
+    assert!(root.join("tools/other/.tooldeck/data/history").is_file());
+    assert!(application_log(&config).contains("Run data cleanup failed tool=other"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn clear_data_respects_jobs_and_releases_its_reservation_on_failure() {
+    let (config, id) = fixture("node-example");
+    let data = storage::tool_dir(&config, &id).unwrap().join(".tooldeck/data");
+    fs::create_dir_all(&data).unwrap();
+    let session = data.join("session");
+    fs::write(&session, "active").unwrap();
+    let state = crate::AppState {
+        config_file: Path::new(&config.data_dir).join("config.json"),
+        config: Arc::new(Mutex::new(config.clone())), jobs: Mutex::new(Default::default()),
+    };
+    for op in ["run", "hook", "install", "delete", "integrity", "clearData"] {
+        state.jobs.lock().unwrap().insert("active".into(), (id.clone(), op.into(), flag()));
+        let result = crate::with_idle_tool(&state, id.clone(), "clearData", storage::clear_data).await;
+        assert_eq!(result.unwrap_err(), "This tool is busy");
+        assert_eq!(fs::read_to_string(&session).unwrap(), "active");
+    }
+    state.jobs.lock().unwrap().insert("active".into(), ("other".into(), "run".into(), flag()));
+    crate::with_idle_tool(&state, id.clone(), "clearData", storage::clear_data).await.unwrap();
+    assert!(!session.exists() && data.is_dir());
+    fs::remove_dir(&data).unwrap();
+    fs::write(&data, "not a directory").unwrap();
+    assert!(crate::with_idle_tool(&state, id, "clearData", storage::clear_data).await.is_err());
+    assert_eq!(fs::read_to_string(&data).unwrap(), "not a directory");
+    assert_eq!(state.jobs.lock().unwrap().len(), 1);
+    assert!(state.jobs.lock().unwrap().contains_key("active"));
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[test]
+fn clear_data_does_not_follow_directory_links() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link_dir;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link_dir;
+    let (config, id) = fixture("node-example");
+    let data = storage::tool_dir(&config, &id).unwrap().join(".tooldeck/data");
+    let outside = Path::new(&config.data_dir).join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "saved").unwrap();
+    let linked = link_dir(&outside, &data);
+    #[cfg(windows)]
+    if linked.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+        // Creating symbolic links requires developer mode or the corresponding privilege.
+        fs::remove_dir_all(config.data_dir).unwrap();
+        return;
+    }
+    linked.unwrap();
+    assert!(storage::clear_data(&config, &id).is_err());
+    #[cfg(unix)]
+    fs::remove_file(&data).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&data).unwrap();
+    fs::create_dir(&data).unwrap();
+    link_dir(&outside, data.join("link")).unwrap();
+    storage::clear_data(&config, &id).unwrap();
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "saved");
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[test]
 fn unavailable_application_logs_do_not_block_the_catalog() {
     let (config, _) = fixture("node-example");
     let root = Path::new(&config.data_dir);
@@ -238,17 +340,19 @@ fn manifest_references_override_custom_filters_but_not_system_exclusions() {
     let archive = Path::new(&config.data_dir).join("protected.zip");
     let path = archive.to_str().unwrap();
     let manifest = json!({
-        "manifestVersion":1, "id":id, "name":"Demo", "version":"2.0.0", "hostApi":"^1.0.0",
+        "manifestVersion":1, "id":id, "name":"Demo", "version":"2.0.0", "hostApi":"^1.2.0",
         "icon":"assets/logo.png",
         "runtime":{"kind":"nodejs", "version":">=22", "source":"system"},
         "dependencies":{"manager":"npm", "file":"package.json", "lockfile":"package-lock.json"},
-        "actions":{"run":{"name":"Run", "entry":"./src/main.mjs"}},
-        "hooks":{"open":{"event":"actionOpen", "entry":"src/open.mjs"}},
+        "actions":{"run":{"name":"Run", "entry":"./src/main.mjs",
+            "onOpen":[{"entry":"src/open.mjs"}, {"entry":"src/shared.mjs"}],
+            "onClose":[{"entry":"src/close.mjs"}], "onReset":[{"entry":"src/shared.mjs"}],
+            "onParamsChange":[{"entry":"src/change.mjs"}]}},
         "docs":[{"id":"help","title":"Help","locale":"en","path":"docs/README.md"},
                 {"id":"help","title":"帮助","locale":"zh-CN","path":"docs/中文.md"}]
     });
     let required = ["assets/logo.png", "package.json", "package-lock.json", "src/main.mjs",
-                    "src/open.mjs", "docs/README.md", "docs/中文.md"];
+                    "src/open.mjs", "src/shared.mjs", "src/close.mjs", "src/change.mjs", "docs/README.md", "docs/中文.md"];
     let pack = |m: &Value, omit: &str| {
         let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
         let options = zip::write::SimpleFileOptions::default();
@@ -424,6 +528,61 @@ async fn delete_tool_respects_data_and_log_choices() {
     }
 }
 
+#[test]
+fn action_hooks_require_local_parameters_and_a_valid_declaration() {
+    let (config, id) = fixture("node-example");
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let manifest = manifest_data(&dir).unwrap();
+    assert_eq!(HOST_API_VERSION, "1.2.0");
+    assert!(!version_matches("1.1.0", manifest["hostApi"].as_str().unwrap()).unwrap());
+    assert!(serde_json::to_value(read_manifest(&dir).unwrap()).unwrap().get("hooks").is_none());
+    let mut invalid = manifest.clone();
+    invalid["hooks"] = json!({"open":{"event":"open","entry":"lifecycle.mjs"}});
+    assert!(parse_import_manifest(invalid, "en").is_err());
+    let mut invalid = manifest;
+    // 'folder' is valid on inspectFolder only.
+    invalid["actions"]["write"]["onParamsChange"][0]["paramKeys"] = json!(["folder"]);
+    fs::write(dir.join("manifest.yaml"), serde_yaml::to_string(&invalid).unwrap()).unwrap();
+    assert_eq!(read_manifest(&dir).err().unwrap(), "Invalid paramKeys for hook write.onParamsChange[0]");
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[tokio::test]
+async fn hook_dispatch_uses_the_selected_actions_event_and_unfiltered_index() {
+    let (config, id) = fixture("node-example");
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let mut manifest = manifest_data(&dir).unwrap();
+    manifest["dependencies"] = Value::Null;
+    manifest["actions"]["preview"].as_object_mut().unwrap().remove("onParamsChange");
+    manifest["actions"]["write"]["onParamsChange"] = json!([
+        {"entry":"lifecycle.mjs","paramKeys":["destination"]},
+        {"entry":"preview-name.mjs","paramKeys":["name"]},
+        {"entry":"lifecycle.mjs"}
+    ]);
+    fs::write(dir.join("manifest.yaml"), serde_yaml::to_string(&manifest).unwrap()).unwrap();
+    let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = events.clone();
+    let app: runner::EventSink = Arc::new(move |_, kind, payload| {
+        if kind == "log" { sink.lock().unwrap().push(payload); }
+    });
+    let change = |i: usize| json!({"event":"paramsChange","hookIndex":i,"changedKeys":["name"],"values":{"name":"Ada"}});
+    for (action, params) in [
+        ("preview", change(0)), ("write", change(0)), ("write", change(3)),
+        ("write", json!({"event":"open","hookIndex":1})),
+        ("write", json!({"event":"onOpen","hookIndex":0})),
+        ("write", json!({"event":"open","hookId":"onOpen"})),
+        ("table", json!({"event":"open","hookIndex":0})),
+    ] {
+        assert!(runner::job(&app,&config,&id,"blocked","hook",Some(action),params,flag()).await.is_err());
+    }
+    assert!(events.lock().unwrap().is_empty());
+    runner::job(&app,&config,&id,"name","hook",Some("write"),change(1),flag()).await.unwrap();
+    runner::job(&app,&config,&id,"all","hook",Some("write"),change(2),flag()).await.unwrap();
+    assert_eq!(events.lock().unwrap()[0]["message"], "Name for this greeting: Ada");
+    assert_eq!(events.lock().unwrap()[1]["message"], "paramsChange: write");
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
 #[tokio::test]
 async fn node_import_install_run_uninstall() {
     
@@ -431,9 +590,9 @@ async fn node_import_install_run_uninstall() {
     let app: runner::EventSink = Arc::new(move |run, kind, payload| sink.lock().unwrap().push(json!({"runId":run,"type":kind,"payload":payload})));
     let (config,id)=fixture("node-example"); let dir=storage::tool_dir(&config,&id).unwrap();
     assert!(!storage::list(&config).unwrap()[0].installed);
-    let lifecycle = |hook: &str, event: &str| json!({"hookId":hook,"event":event,"values":{}});
+    let lifecycle = |event: &str| json!({"hookIndex":0,"event":event,"values":{}});
     assert!(runner::job(&app,&config,&id,"uninstalled-open","hook",Some("write"),
-        lifecycle("onOpen","actionOpen"),flag()).await.is_err());
+        lifecycle("open"),flag()).await.is_err());
     fs::create_dir_all(dir.join("test-package")).unwrap();
     fs::write(dir.join("test-package/package.json"),r#"{"name":"tooldeck-test-package","version":"1.0.0","main":"index.js"}"#).unwrap();
     fs::write(dir.join("test-package/index.js"),"module.exports = 'dependency loaded';").unwrap();
@@ -449,8 +608,10 @@ export function main(ctx) {{
 }}"#)).unwrap();
     runner::job(&app,&config,&id,"install-node","install",None,json!({}),flag()).await.unwrap();
     assert!(storage::list(&config).unwrap()[0].installed);
-    for (hook, event) in [("onOpen","actionOpen"),("onClose","actionClose"),("onReset","actionReset")] {
-        runner::job(&app,&config,&id,event,"hook",Some("write"),lifecycle(hook,event),flag()).await.unwrap();
+    runner::job(&app,&config,&id,"greet","hook",Some("greetOnOpen"),lifecycle("open"),flag()).await.unwrap();
+    assert!(events.lock().unwrap().iter().any(|e| e["runId"] == "greet" && e["type"] == "clearOutput"));
+    for event in ["open","close","reset"] {
+        runner::job(&app,&config,&id,event,"hook",Some("write"),lifecycle(event),flag()).await.unwrap();
         assert!(events.lock().unwrap().iter().any(|e| e["runId"] == event && e["payload"]["message"] == format!("{event}: write")));
     }
     write_json(&dir.join(".tooldeck/settings.json"),&json!({"prefix":"Hi","uppercase":false})).unwrap();
@@ -459,24 +620,24 @@ export function main(ctx) {{
     let diagnostics = application_log(&config);
     assert!(diagnostics.contains("operation=run action=preview runId=run-node"));
     assert!(diagnostics.contains("operation=install") && diagnostics.contains("exitCode=0"));
-    assert!(!diagnostics.contains("Montréal") && !diagnostics.contains("runId=actionOpen"));
+    assert!(!diagnostics.contains("Montréal") && !diagnostics.contains("runId=open"));
     // The write form may still be missing its required destination when name loses focus.
     let missing_event = runner::job(&app,&config,&id,"hook-missing-event","hook",Some("write"),
-        json!({"hookId":"previewName","changedKeys":["name"],"values":{"name":"Ada"}}),flag()).await;
+        json!({"hookIndex":0,"changedKeys":["name"],"values":{"name":"Ada"}}),flag()).await;
     assert_eq!(missing_event.unwrap_err(), "Hook event mismatch");
     runner::job(&app,&config,&id,"hook-node","hook",Some("write"),
-        json!({"hookId":"previewName","event":"paramsChange","changedKeys":["name"],"values":{"name":"Ada"}}),flag()).await.unwrap();
+        json!({"hookIndex":0,"event":"paramsChange","changedKeys":["name"],"values":{"name":"Ada"}}),flag()).await.unwrap();
     let hook_events: Vec<_> = events.lock().unwrap().iter().filter(|e| e["runId"]=="hook-node").cloned().collect();
     assert_eq!(hook_events.len(), 2);
     assert_eq!(hook_events[0]["type"], "clearOutput");
     assert_eq!(hook_events[1]["payload"]["message"], "Name for this greeting: Ada");
     assert!(runner::job(&app,&config,&id,"hook-unmatched","hook",Some("write"),
-        json!({"hookId":"previewName","event":"paramsChange","changedKeys":["destination"],"values":{}}),flag()).await.is_err());
+        json!({"hookIndex":0,"event":"paramsChange","changedKeys":["destination"],"values":{}}),flag()).await.is_err());
     let folder = dir.join("inputs");
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("sample.txt"), "example").unwrap();
     runner::job(&app,&config,&id,"discover","hook",Some("inspectFolder"),
-        json!({"hookId":"listFiles","event":"paramsChange","changedKeys":["folder"],"values":{"folder":folder}}),flag()).await.unwrap();
+        json!({"hookIndex":0,"event":"paramsChange","changedKeys":["folder"],"values":{"folder":folder}}),flag()).await.unwrap();
     let patch = events.lock().unwrap().iter().find(|e| e["runId"]=="discover" && e["type"]=="updateParams").unwrap()["payload"].clone();
     assert_eq!(patch["sourceFile"]["value"], "sample.txt");
     let overrides = json!({"sourceFile":{"options":patch["sourceFile"]["options"],"visible":true}});
@@ -569,6 +730,164 @@ fn platform_and_arch_optional() {
     let mut m=read_manifest(&dir).unwrap(); assert!(compatible(&m));
     m.platforms=Some(vec![Platform{os:std::env::consts::OS.into(),arch:None}]); assert!(compatible(&m));
     m.platforms=Some(vec![Platform{os:"unavailable".into(),arch:None}]); assert!(!compatible(&m));
+}
+
+#[tokio::test]
+async fn catalog_isolates_bad_manifests_and_settings_and_keeps_directory_identity() {
+    let (mut config, id) = fixture("node-example");
+    config.locale = "zh-CN".into();
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let original = fs::read_to_string(dir.join("manifest.yaml")).unwrap();
+    let mut raw: Value = serde_yaml::from_str(&original).unwrap();
+    raw["dependencies"] = Value::Null;
+    fs::write(dir.join("manifest.yaml"), serde_yaml::to_string(&raw).unwrap()).unwrap();
+    let install = |folder: &str, text: &str| {
+        let path = storage::tool_dir(&config, folder).unwrap();
+        fs::create_dir_all(path.join(".tooldeck")).unwrap();
+        fs::write(path.join("manifest.yaml"), text).unwrap();
+        path
+    };
+    let bad = install("bad.yaml", "name: [");
+    install("missing.entry", &original.replace(&id, "missing.entry"));
+    raw["name"] = json!({"en":"AAA","zh-CN":"异常工具"});
+    raw["id"] = json!("new.host");
+    raw["hostApi"] = json!("^99.0.0");
+    install("new.host", &serde_yaml::to_string(&raw).unwrap());
+    for (folder, manifest_id) in [("bad.settings", "bad.settings"), ("wrong.id", id.as_str())] {
+        let path = install(folder, &original.replace(&id, manifest_id));
+        for file in fs::read_dir(&dir).unwrap() {
+            let file = file.unwrap();
+            if file.path().is_file() && file.file_name() != "manifest.yaml" {
+                fs::copy(file.path(), path.join(file.file_name())).unwrap();
+            }
+        }
+        fs::write(path.join(".tooldeck/settings.json"), "secret-value").unwrap();
+    }
+    fs::create_dir_all(dir.parent().unwrap().join("retained/.tooldeck/data")).unwrap();
+    let tools = storage::list(&config).unwrap();
+    assert_eq!(tools.len(), 6);
+    assert_eq!(tools[0].manifest.id, id);
+    assert!(tools[0].issue.is_none() && tools[0].compatible && !tools[0].manifest.actions.is_empty());
+    assert_eq!(tools[0].settings["prefix"], "Hello");
+    let app: runner::EventSink = Arc::new(|_, _, _| {});
+    runner::job(&app, &config, &tools[0].manifest.id, "healthy", "run", Some("preview"), json!({"name":"World"}), flag()).await.unwrap();
+    for tool in &tools[1..] {
+        assert!(!tool.compatible && !tool.installed);
+        assert!(tool.manifest.actions.is_empty());
+        assert_eq!(tool.settings, json!({}));
+        let issue = tool.issue.as_deref().unwrap();
+        match tool.manifest.id.as_str() {
+            "bad.yaml" => assert!(issue.contains("Invalid manifest.yaml")),
+            "missing.entry" => assert!(issue.contains("Entry ")),
+            "bad.settings" => assert!(issue.contains("settings.json") && !issue.contains("secret-value")),
+            "wrong.id" => assert!(issue.contains("directory name")),
+            "new.host" => {
+                assert_eq!(tool.manifest.name, "异常工具");
+                assert!(issue.contains("^99.0.0") && issue.contains(HOST_API_VERSION));
+            }
+            other => panic!("Unexpected catalog entry {other}"),
+        }
+    }
+    let logs = application_log(&config);
+    assert!(logs.contains("Incompatible Host API tool=new.host required=^99.0.0"));
+    assert!(logs.contains("Manifest validation failed tool=bad.yaml"));
+    assert!(logs.contains("Invalid settings tool=bad.settings") && !logs.contains("secret-value"));
+    let err = runner::job(&app, &config, "bad.settings", "blocked", "install", None, json!({}), flag()).await.unwrap_err();
+    assert!(err.contains("settings.json"));
+    storage::delete(&config, "bad.yaml", Default::default()).unwrap();
+    storage::delete(&config, "wrong.id", Default::default()).unwrap();
+    assert!(!bad.exists() && dir.join("manifest.yaml").is_file());
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[tokio::test]
+async fn incompatible_tool_cannot_execute_but_can_be_replaced_or_deleted() {
+    let (mut config, id) = fixture("node-example");
+    let root = Path::new(&config.data_dir).to_owned();
+    let archive = root.join("tool.zip");
+    let path = archive.to_str().unwrap();
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let manifest = dir.join("manifest.yaml");
+    let mut raw: Value = serde_yaml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+    raw["hostApi"] = json!("^99.0.0");
+    let broken = serde_yaml::to_string(&raw).unwrap();
+    fs::write(&manifest, &broken).unwrap();
+    let settings = dir.join(".tooldeck/settings.json");
+    write_json(&settings, &json!({"prefix":"Saved"})).unwrap();
+    let app: runner::EventSink = Arc::new(|_,_,_| panic!("Unexpected execution"));
+    for op in ["run", "hook", "install"] {
+        let err = runner::job(&app, &config, &id, op, op, Some("preview"), json!({}), flag()).await.unwrap_err();
+        assert!(err.contains("^99.0.0") && err.contains(HOST_API_VERSION));
+    }
+    assert!(storage::import_zip(&config, path).is_err());
+    config.allow_overwrite_install = true;
+    let preview = storage::import_zip(&config, path).unwrap();
+    assert_eq!(preview.version_change, Some(storage::VersionChange::Reinstall));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), broken);
+    storage::import_zip_confirmed(&config, path, Some(&preview)).unwrap();
+    let restored = storage::list(&config).unwrap().pop().unwrap();
+    assert!(restored.issue.is_none() && restored.compatible);
+    assert_eq!(restored.settings["prefix"], "Saved");
+    fs::write(&manifest, &broken).unwrap();
+    runner::job(&app, &config, &id, "delete", "delete", None, json!({}), flag()).await.unwrap();
+    assert!(!manifest.exists() && settings.is_file());
+    assert!(storage::list(&config).unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn broken_tool_with_unknown_version_requires_explicit_overwrite() {
+    let (mut config, id) = fixture("node-example");
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    fs::remove_file(dir.join(".tooldeck/package.json")).unwrap();
+    fs::write(dir.join("manifest.yaml"), "name: [").unwrap();
+    let archive = Path::new(&config.data_dir).join("tool.zip");
+    let path = archive.to_str().unwrap();
+    assert!(storage::import_zip(&config, path).is_err());
+    config.allow_overwrite_install = true;
+    let preview = storage::import_zip(&config, path).unwrap();
+    assert_eq!(preview.previous_version, None);
+    assert_eq!(preview.version_change, Some(storage::VersionChange::Reinstall));
+    assert!(preview.needs_confirmation);
+    config.allow_overwrite_install = false;
+    assert!(storage::import_zip_confirmed(&config, path, Some(&preview)).is_err());
+    assert_eq!(fs::read_to_string(dir.join("manifest.yaml")).unwrap(), "name: [");
+    config.allow_overwrite_install = true;
+    storage::import_zip_confirmed(&config, path, Some(&preview)).unwrap();
+    assert!(storage::list(&config).unwrap()[0].issue.is_none());
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[test]
+fn missing_manifest_uses_import_record_and_invalid_settings_can_be_discarded_explicitly() {
+    let (mut config, id) = fixture("node-example");
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let manifest = dir.join("manifest.yaml");
+    let archive = Path::new(&config.data_dir).join("tool.zip");
+    let path = archive.to_str().unwrap();
+    let version = read_manifest(&dir).unwrap().version;
+    fs::remove_file(&manifest).unwrap();
+    let settings = dir.join(".tooldeck/settings.json");
+    fs::write(&settings, "[").unwrap();
+    let tool = storage::list(&config).unwrap().pop().unwrap();
+    assert_eq!(tool.manifest.id, id);
+    assert_eq!(tool.manifest.version, version);
+    assert!(tool.issue.unwrap().contains("manifest.yaml"));
+    config.allow_overwrite_install = true;
+    let mut preview = storage::import_zip(&config, path).unwrap();
+    assert_eq!(preview.previous_version, Some(version));
+    assert_eq!(preview.restore_settings, Some(true));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "[");
+    preview.restore_settings = Some(false);
+    storage::import_zip_confirmed(&config, path, Some(&preview)).unwrap();
+    assert!(manifest.is_file() && !settings.exists());
+    assert!(storage::list(&config).unwrap()[0].issue.is_none());
+    fs::remove_file(&manifest).unwrap();
+    fs::write(&settings, "{}").unwrap();
+    storage::delete(&config, &id, Default::default()).unwrap();
+    assert!(settings.is_file() && storage::list(&config).unwrap().is_empty());
+    assert!(storage::delete(&config, &id, Default::default()).is_err());
+    fs::remove_dir_all(config.data_dir).unwrap();
 }
 
 #[test]

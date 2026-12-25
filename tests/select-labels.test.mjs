@@ -196,6 +196,26 @@ test('import confirmation names the version change and shows the installed and i
   }
 });
 
+test('import confirmation identifies each automatic handler by action, event, entry and parameter filter', () => {
+  const manifest = { id: 'test.tool', name: 'Example', version: '2.0.0', runtime: { kind: 'nodejs' }, actions: {
+    extract: { name: 'Extract', onOpen:[{entry:'shared.mjs'}], onParamsChange:[
+      {entry:'shared.mjs',paramKeys:['inputFile','format']}, {entry:'refresh.mjs'},
+    ] },
+    convert: { name: 'Convert', onReset:[{entry:'shared.mjs'}], onClose:[{entry:'close.mjs'}] },
+  }};
+  const render = locale => renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, { value: locale },
+    React.createElement(ImportDialog, { details:{manifest}, busy:false })));
+  const html=render('en');
+  for (const label of ['Automatic hooks','Extract · onOpen','Extract · onParamsChange (inputFile, format)',
+    'Extract · onParamsChange (All parameters)','Convert · onReset','Convert · onClose','refresh.mjs','close.mjs']) {
+    assert.ok(html.includes(label),label);
+  }
+  assert.equal(html.match(/shared\.mjs/g)?.length,3);
+  assert.ok(render('zh-CN').includes('Extract · onParamsChange (所有参数)'));
+  manifest.actions={convert:{name:'Convert'}};
+  assert.ok(!render('en').includes('Automatic hooks'));
+});
+
 test('reimport offers to restore saved settings by default and explains discarding them', () => {
   const manifest = { id: 'test.tool', name: 'Example', version: '2.0.0', runtime: { kind: 'nodejs' }, actions: {} };
   const details = { manifest, previousVersion: null, versionChange: null, restoreSettings: true };
@@ -207,18 +227,56 @@ test('reimport offers to restore saved settings by default and explains discardi
   }
 });
 
+test('an installed tool with a load error shows its ID, both Host API versions and a reimport action', () => {
+  const { ToolIssuePanel } = loadComponent('src/ToolIssuePanel.tsx', {
+    './i18n': i18n,
+    '@phosphor-icons/react': { WarningCircleIcon: () => null, ArrowClockwiseIcon: () => null },
+  });
+  const issue = 'This tool requires host API >=2.0.0 <3.0.0. Current host API: 1.2.0.';
+  for (const [locale, title, button] of [['en','Unable to load this tool','Reimport tool'], ['zh-CN','无法加载此工具','重新导入工具']]) {
+    const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:locale},
+      React.createElement(ToolIssuePanel, {id:'test.tool', issue, busy:false, reimport() {}})));
+    assert.ok(html.includes(title) && html.includes(button) && html.includes('test.tool'));
+    assert.ok(html.includes('&gt;=2.0.0 &lt;3.0.0') && html.includes('1.2.0'));
+    if (locale === 'zh-CN') assert.ok(html.includes('当前 Host API 版本'));
+  }
+});
+
 test('incompatible imports show both Host API versions without an import action', () => {
-  const details = {kind:'incompatibleHostApi', name:'Example',version:'2.3.4',required:'>=1.2.0 <2.0.0',current:'1.1.0'};
+  const details = {kind:'incompatibleHostApi', name:'Example',version:'2.3.4',required:'>=1.3.0 <2.0.0',current:'1.2.0'};
   assert.equal(isHostApiMismatch(details), true);
   assert.equal(isHostApiMismatch('Invalid ZIP entry path'), false);
   for (const [locale, title, label] of [['en','Incompatible Host API version','OK'], ['zh-CN','Host API 版本不兼容','知道了']]) {
     const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:locale},
       React.createElement(HostApiDialog, {details, close() {}})));
     assert.ok(html.includes(title) && html.includes('Example') && html.includes('v2.3.4'));
-    assert.ok(html.includes('&gt;=1.2.0 &lt;2.0.0') && html.includes('1.1.0'));
+    assert.ok(html.includes('&gt;=1.3.0 &lt;2.0.0') && html.includes('1.2.0'));
     assert.equal(html.match(/<button\b/g)?.length,1);
     assert.ok(html.includes('>'+label+'</button>'));
   }
+});
+
+test('run data cleanup names the selected tool, warns about data loss and prevents repeat confirmation', () => {
+  const { ClearToolDataDialog } = loadComponent('src/ClearToolDataDialog.tsx', {
+    './i18n': i18n,
+    './components/ui/dialog': ({title, description, children, footer, closable}) =>
+      React.createElement('div', {'data-closable':closable}, title, description, children, footer),
+  });
+  const render = (locale, props = {}) => renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:locale},
+    React.createElement(ClearToolDataDialog, {target:{name:'Demo', id:'org.demo'}, clearing:false, disabled:false, ...props})));
+  for (const [locale, labels] of [
+    ['zh-CN', ['清理运行数据', '会话、历史记录和缓存', '工具文件、依赖环境、工具设置和运行日志将保留', '无法撤销', '取消', '确认清理']],
+    ['en', ['Clear run data', 'sessions, history and caches', 'settings and run logs will be kept', 'cannot be undone', 'Cancel', 'Confirm cleanup']],
+  ]) {
+    const html = render(locale);
+    for (const text of ['Demo', 'org.demo', ...labels]) assert.ok(html.includes(text), text);
+    assert.equal(html.match(/<button\b/g)?.length, 2);
+    assert.doesNotMatch(html, /<button[^>]*\sdisabled=/);
+    assert.equal(render(locale, {disabled:true}).match(/<button[^>]*\sdisabled=/g)?.length, 1);
+  }
+  const busy = render('zh-CN', {clearing:true});
+  assert.ok(busy.includes('清理中…') && busy.includes('data-closable="false"'));
+  assert.equal(busy.match(/<button[^>]*\sdisabled=/g)?.length, 2);
 });
 
 test('manual integrity results separate added files from failed checks and offer only dismissal', () => {

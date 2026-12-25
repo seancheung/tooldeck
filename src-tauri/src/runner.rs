@@ -160,7 +160,7 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
         tauri::async_runtime::spawn_blocking(move || storage::delete(&config, &id, options)).await.map_err(error)??;
         return Ok("Deleted".into());
     }
-    let m = read_manifest_for(&dir, &config.locale)?;
+    let m = storage::installed_manifest(&dir, id, &config.locale).map_err(ImportError::into_message)?;
     if operation == "uninstall" {
         emit(app, run, "log", json!({"message":crate::locale::host_text(&config.locale, "Removing dependencies and virtual environment…"),"level":"info"}));
         let c = config.clone(); let id = id.to_owned();
@@ -168,6 +168,7 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
         return Ok("Environment uninstalled. Tool files and settings were retained.".into());
     }
     if !compatible(&m) { return Err("This tool does not support the current platform or architecture".into()); }
+    let saved = storage::saved_settings(&dir)?;
     if operation == "install" {
         let marker = dir.join(".tooldeck/installed.json");
         if marker.exists() { std::fs::remove_file(&marker).map_err(error)?; }
@@ -213,22 +214,24 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
     let fields = action.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
     let effective = crate::param_patch::form_fields(&fields, &overrides)?;
     let (entry_name, event, params) = if operation == "hook" {
-        let hook = params["hookId"].as_str().and_then(|id| m.hooks.get(id)).ok_or("Hook not found")?;
-        if params["event"].as_str() != Some(hook.event.as_str()) { return Err("Hook event mismatch".into()); }
+        let event = params["event"].as_str().ok_or("Hook event mismatch")?;
+        let index = params["hookIndex"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("Hook not found")?;
+        let hook = action_hooks(action_id, action)?.into_iter()
+            .find(|hook| hook.event == event && hook.index == index).ok_or("Hook not found")?;
         let mut event = json!({"type":hook.event});
         if hook.event == "paramsChange" {
             let keys = params["changedKeys"].as_array().ok_or("Missing changedKeys")?;
             if keys.is_empty() || keys.iter().any(|k| k.as_str().is_none_or(|s| !fields.contains_key(s))) ||
-                hook.param_keys.as_ref().is_some_and(|watch| !keys.iter().any(|k| watch.iter().any(|w| k.as_str() == Some(w)))) {
+                hook.param_keys.as_ref().is_some_and(|watch| !keys.iter().any(|k| k.as_str().is_some_and(|key| watch.contains(&key)))) {
                 return Err("Hook does not match these parameters".into());
             }
             event["changedKeys"] = keys.clone().into();
         }
-        (hook.entry.as_str(), Some(event), values(&effective, &params["values"], false)?)
+        (hook.entry, Some(event), values(&effective, &params["values"], false)?)
     } else {
         (action["entry"].as_str().ok_or("Action is missing its entry")?, None, values(&effective, &params, true)?)
     };
-    let settings = values(&m.settings, &read_json(&dir.join(".tooldeck/settings.json")), event.is_none())?;
+    let settings = values(&m.settings, &saved, event.is_none())?;
     let runtime = if m.runtime.kind == "python" { python_venv(&dir).to_string_lossy().into_owned() } else { executable(config, &m.runtime.kind)? };
     check_version(config, &runtime, &m.runtime, event.is_none()).await?;
     let temporary = RunTemp(std::env::temp_dir().join(format!("tooldeck-run-{}", uuid::Uuid::new_v4())));

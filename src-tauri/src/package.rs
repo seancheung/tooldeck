@@ -1,4 +1,4 @@
-use crate::model::{error, parse_import_manifest, write_json, ImportError, Manifest, Result};
+use crate::model::{action_hooks, error, parse_import_manifest, write_json, ImportError, Manifest, Result};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -63,10 +63,10 @@ fn required_files(manifest: &Manifest, docs: &[String]) -> Result<BTreeSet<PathB
         require(&deps.file)?;
         if let Some(lock) = &deps.lockfile { require(lock)?; }
     }
-    for action in manifest.actions.values() {
+    for (id, action) in &manifest.actions {
         require(action["entry"].as_str().ok_or("Action is missing its entry")?)?;
+        for hook in action_hooks(id, action)? { require(hook.entry)?; }
     }
-    for hook in manifest.hooks.values() { require(&hook.entry)?; }
     for path in docs { require(path)?; }
     Ok(files)
 }
@@ -175,14 +175,14 @@ pub struct Integrity {
     pub added: Vec<String>,
 }
 
-pub fn check(root: &Path) -> Result<Integrity> {
+fn read_record(root: &Path) -> Result<Package> {
     let record = root.join(RECORD);
     let invalid = "Invalid package file list";
     if !fs::symlink_metadata(&record).is_ok_and(|m| m.is_file()) {
         return Err("Package file list is unavailable".into());
     }
     let file = File::open(record).map_err(|_| "Package file list is unavailable")?;
-    let mut package: Package = serde_json::from_reader(io::BufReader::new(file)).map_err(|_| invalid)?;
+    let package: Package = serde_json::from_reader(io::BufReader::new(file)).map_err(|_| invalid)?;
     if !package.files.contains_key(MANIFEST) || package.files.iter().any(|(name, hash)| {
         name.contains(['\\', '\0', ':']) ||
         name.split('/').any(|s| s.is_empty() || s.starts_with('.')) ||
@@ -190,6 +190,16 @@ pub fn check(root: &Path) -> Result<Integrity> {
     }) {
         return Err(invalid.into());
     }
+    Ok(package)
+}
+
+// A retained settings/data directory has no package record. No file hashes are computed here.
+pub fn recorded_version(root: &Path) -> Option<String> {
+    read_record(root).ok().map(|record| record.version).filter(|v| v.parse::<node_semver::Version>().is_ok())
+}
+
+pub fn check(root: &Path) -> Result<Integrity> {
+    let mut package = read_record(root)?;
     // Only open files discovered on disk. The stored names are lookup keys, never paths to follow.
     let mut result = Integrity { total: package.files.len(), ..Default::default() };
     let mut dirs = vec![root.to_owned()];

@@ -52,26 +52,74 @@ pub fn is_installed(dir: &Path, manifest: &Manifest) -> bool {
         _ => false,
     }
 }
+fn has_tool_files(dir: &Path) -> bool {
+    dir.join("manifest.yaml").is_file() || crate::package::recorded_version(dir).is_some()
+}
+
+pub fn installed_manifest(dir: &Path, id: &str, locale: &str) -> std::result::Result<Manifest, ImportError> {
+    let manifest = load_manifest(dir, locale)?;
+    if manifest.id != id { return Err("The tool ID does not match its directory name".into()); }
+    Ok(manifest)
+}
+
+pub fn saved_settings(dir: &Path) -> Result<Value> {
+    match fs::read(dir.join(".tooldeck/settings.json")) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+            .ok_or_else(|| "Invalid .tooldeck/settings.json. Expected a JSON object.".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(format!("Cannot read .tooldeck/settings.json: {e}")),
+    }
+}
+
+// Keep only display metadata from an invalid manifest. Management always targets the
+// directory ID, even if the manifest is damaged or claims another tool's ID.
+fn display_manifest(dir: &Path, id: &str, locale: &str) -> Manifest {
+    let raw = manifest_data(dir).unwrap_or_default();
+    let name = &raw["name"];
+    let name = name.as_str().or_else(|| name[locale].as_str()).or_else(|| name["en"].as_str())
+        .filter(|s| !s.trim().is_empty()).unwrap_or(id);
+    let version = raw["version"].as_str().map(str::to_owned)
+        .filter(|v| v.parse::<node_semver::Version>().is_ok())
+        .or_else(|| crate::package::recorded_version(dir)).unwrap_or_default();
+    Manifest { id: id.into(), name: name.into(), version, ..Default::default() }
+}
+
+fn load_tool(config: &Config, dir: &Path, id: &str) -> Result<Tool> {
+    let manifest = installed_manifest(dir, id, &config.locale).map_err(|err| {
+        match &err {
+            ImportError::IncompatibleHostApi { required, current, .. } => app_log::warn(config, "catalog",
+                format!("Incompatible Host API tool={id} required={} current={current}", app_log::field(required))),
+            ImportError::Message(_) => app_log::error(config, "catalog", format!("Manifest validation failed tool={id}")),
+        }
+        err.into_message()
+    })?;
+    let settings = saved_settings(dir).and_then(|input| values(&manifest.settings, &input, false))
+        .inspect_err(|_| app_log::warn(config, "catalog", format!("Invalid settings tool={id}")))?;
+    let installed = is_installed(dir, &manifest);
+    let compatible = compatible(&manifest);
+    if !compatible { app_log::warn(config, "catalog", format!("Unsupported platform tool={id}")); }
+    Ok(Tool { compatible, manifest, directory: dir.to_string_lossy().into(), installed, settings, issue: None })
+}
+
 pub fn list(config: &Config) -> Result<Vec<Tool>> {
     let started = std::time::Instant::now();
     let root = Path::new(&config.data_dir).join("tools");
     fs::create_dir_all(&root).inspect_err(|e| app_log::io_failure(config, "Initialize library", e)).map_err(error)?;
     let mut tools = vec![];
     for item in fs::read_dir(root).inspect_err(|e| app_log::io_failure(config, "Read library", e)).map_err(error)? {
-        let dir = item.map_err(error)?.path();
-        if !dir.join("manifest.yaml").exists() { continue; }
-        let m = read_manifest_for(&dir, &config.locale).inspect_err(|_| {
-            let id = dir.file_name().and_then(|s| s.to_str()).filter(|s| valid_tool_id(s)).unwrap_or("unknown");
-            app_log::error(config, "catalog", format!("Manifest validation failed tool={id}"));
-        })?;
-        let settings = values(&m.settings, &read_json(&dir.join(".tooldeck/settings.json")), false)
-            .inspect_err(|_| app_log::warn(config, "catalog", format!("Invalid settings tool={}", m.id)))?;
-        let installed = is_installed(&dir, &m);
-        if !compatible(&m) { app_log::warn(config, "catalog", format!("Unsupported platform tool={}", m.id)); }
-        tools.push(Tool { compatible: compatible(&m), manifest: m, directory: dir.to_string_lossy().into(), installed, settings, issue: None });
+        let Ok(item) = item.inspect_err(|e| app_log::io_failure(config, "Read library entry", e)) else { continue };
+        let dir = item.path();
+        let Some(id) = dir.file_name().and_then(|s| s.to_str()).filter(|s| valid_tool_id(s)) else { continue };
+        let Ok(kind) = item.file_type().inspect_err(|e| app_log::io_failure(config, "Inspect library entry", e)) else { continue };
+        if !kind.is_dir() || !has_tool_files(&dir) { continue; }
+        tools.push(load_tool(config, &dir, id).unwrap_or_else(|issue| Tool {
+            manifest: display_manifest(&dir, id, &config.locale), directory: dir.to_string_lossy().into(),
+            compatible: false, installed: false, settings: serde_json::json!({}), issue: Some(issue),
+        }));
     }
-    tools.sort_by(|a,b| a.manifest.name.cmp(&b.manifest.name));
-    app_log::info(config, "catalog", format!("Loaded tools count={} duration={}ms", tools.len(), started.elapsed().as_millis()));
+    tools.sort_by(|a,b| (a.issue.is_some(), &a.manifest.name).cmp(&(b.issue.is_some(), &b.manifest.name)));
+    let issues = tools.iter().filter(|t| t.issue.is_some()).count();
+    app_log::info(config, "catalog", format!("Loaded tools count={} issues={issues} duration={}ms", tools.len(), started.elapsed().as_millis()));
     Ok(tools)
 }
 fn unchanged_dependencies(old_dir: &Path, new_dir: &Path, old: &Manifest, new: &Manifest) -> Result<bool> {
@@ -181,25 +229,32 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
         phase = "check";
         let manifest_hash = format!("{:x}", Sha256::digest(fs::read(prepared.join("manifest.yaml")).map_err(error)?));
         let dest = checked_tool_dir(config, &manifest.id)?;
-        let (previous_version, version_change, preserve_dependencies) = if dest.join("manifest.yaml").try_exists().map_err(error)? {
-            let current = read_manifest(&dest)?;
+        let (previous_version, version_change, preserve_dependencies) = if has_tool_files(&dest) {
+            // A broken installation can be replaced, but never trust its runtime or
+            // skip the normal version and confirmation rules for the incoming ZIP.
+            let current = installed_manifest(&dest, &manifest.id, &config.locale).ok();
+            let version = current.as_ref().map(|m| m.version.clone())
+                .unwrap_or_else(|| display_manifest(&dest, &manifest.id, &config.locale).version);
             let incoming: node_semver::Version = manifest.version.parse().map_err(error)?;
-            let current_version: node_semver::Version = current.version.parse().map_err(error)?;
-            let change = match incoming.cmp(&current_version) {
-                Ordering::Greater => VersionChange::Upgrade,
-                Ordering::Equal if config.allow_overwrite_install => VersionChange::Reinstall,
-                Ordering::Less if config.allow_overwrite_install => VersionChange::Downgrade,
-                _ => return Err(format!("Cannot import v{1} over v{0}. Choose a higher version or enable “Allow reinstalls and downgrades” in App settings.", current.version, manifest.version).into()),
+            let change = match version.parse::<node_semver::Version>().ok().map(|v| incoming.cmp(&v)) {
+                Some(Ordering::Greater) => VersionChange::Upgrade,
+                Some(Ordering::Less) if config.allow_overwrite_install => VersionChange::Downgrade,
+                Some(Ordering::Equal) | None if config.allow_overwrite_install => VersionChange::Reinstall,
+                None => return Err("Cannot determine the installed version. Enable “Allow reinstalls and downgrades” in App settings to replace this tool.".into()),
+                _ => return Err(format!("Cannot import v{1} over v{0}. Choose a higher version or enable “Allow reinstalls and downgrades” in App settings.", version, manifest.version).into()),
             };
-            let preserve = unchanged_dependencies(&dest, &prepared, &current, &manifest)?;
-            (Some(current.version), Some(change), preserve)
+            let preserve = match current {
+                Some(m) => unchanged_dependencies(&dest, &prepared, &m, &manifest)?,
+                None => false,
+            };
+            ((!version.is_empty()).then_some(version), Some(change), preserve)
         } else {
             check_retained_files(&dest)?;
             (None, None, false)
         };
         let settings = dest.join(".tooldeck/settings.json");
         let has_settings = settings.is_file();
-        let can_restore = previous_version.is_none() && has_settings;
+        let can_restore = has_settings && (version_change.is_none() || saved_settings(&dest).is_err());
 
         if let Some(confirmed) = confirmation {
             if confirmed.manifest_hash != manifest_hash || confirmed.id != manifest.id || confirmed.version != manifest.version
@@ -287,7 +342,7 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
         match err {
             ImportError::IncompatibleHostApi {required, current, ..} => app_log::warn(config, "import",
                 format!("Incompatible Host API required={} current={current}", app_log::field(required))),
-            ImportError::Message(message) if message.starts_with("Cannot import v") =>
+            ImportError::Message(message) if message.starts_with("Cannot import v") || message.starts_with("Cannot determine the installed version") =>
                 app_log::warn(config, "import", "Reinstall or downgrade blocked by application settings"),
             ImportError::Message(message) if message.starts_with("Tool details or version changed") =>
                 app_log::warn(config, "import", "Import cancelled because the preview changed"),
@@ -299,6 +354,40 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
     }
     outcome
 }
+pub fn clear_data(config: &Config, id: &str) -> Result<()> {
+    let result = (|| {
+        let dir = checked_tool_dir(config, id)?;
+        // A failed manifest validation must not prevent cleanup. Retained state
+        // from a deleted tool, on the other hand, has no active tool to manage.
+        if !has_tool_files(&dir) { return Err("Tool not found".into()); }
+        empty_data_dir(&dir.join(".tooldeck/data"))
+            .map_err(|e| format!("Could not clear all run data: {e}"))
+    })();
+    let target = app_log::field(id);
+    match &result {
+        Ok(()) => app_log::info(config, "tools", format!("Cleared run data tool={target}")),
+        Err(_) => app_log::error(config, "tools", format!("Run data cleanup failed tool={target}")),
+    }
+    result
+}
+
+fn empty_data_dir(data: &Path) -> io::Result<()> {
+    fs::create_dir_all(data)?;
+    for item in fs::read_dir(data)? {
+        let entry = item?;
+        let kind = entry.file_type()?;
+        // Windows uses RemoveDirectory for links to directories and junctions.
+        #[cfg(windows)]
+        if std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind) {
+            fs::remove_dir(entry.path())?;
+            continue;
+        }
+        if kind.is_dir() { fs::remove_dir_all(entry.path())?; }
+        else { fs::remove_file(entry.path())?; }
+    }
+    Ok(())
+}
+
 pub fn uninstall(config: &Config, id: &str) -> Result<()> {
     let dir = tool_dir(config, id)?;
     let _ = read_manifest(&dir)?;
@@ -313,7 +402,7 @@ pub struct DeleteOptions { pub settings: bool, pub data: bool, pub logs: bool }
 
 pub fn delete(config: &Config, id: &str, options: DeleteOptions) -> Result<()> {
     let dir = checked_tool_dir(config, id)?;
-    if !dir.join("manifest.yaml").is_file() { return Err("Tool not found".into()); }
+    if !has_tool_files(&dir) { return Err("Tool not found".into()); }
     if options.logs { crate::run_logs::clear_tool(config, id)?; }
     let state = dir.join(".tooldeck");
     let logs = state.join("logs");
@@ -335,7 +424,10 @@ pub fn delete(config: &Config, id: &str, options: DeleteOptions) -> Result<()> {
             else { fs::remove_file(entry.path()).map_err(error)?; }
         }
     }
-    fs::remove_file(dir.join("manifest.yaml")).map_err(error)
+    match fs::remove_file(dir.join("manifest.yaml")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(error),
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

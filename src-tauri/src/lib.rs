@@ -61,21 +61,32 @@ fn clear_tool_logs(state: State<AppState>, id: String) -> Result<usize> {
     if jobs.values().any(|(tool, _, _)| tool == &id) { return Err("This tool is busy".into()); }
     clear_logs(&state.config()?, Some(&id))
 }
-#[tauri::command]
-async fn check_tool_integrity(state: State<'_, AppState>, id: String) -> Result<package::Integrity> {
+// Reserve just this tool while the filesystem work runs off the UI thread.
+async fn with_idle_tool<T: Send + 'static>(
+    state: &AppState, id: String, operation: &'static str,
+    task: impl FnOnce(&Config, &str) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let key = uuid::Uuid::new_v4().to_string();
     let config = {
         let mut jobs = state.jobs.lock().map_err(error)?;
         if jobs.values().any(|(tool, _, _)| tool == &id) { return Err("This tool is busy".into()); }
         let config = state.config()?;
-        jobs.insert(key.clone(), (id.clone(), "integrity".into(), Arc::new(AtomicBool::new(false))));
+        jobs.insert(key.clone(), (id.clone(), operation.into(), Arc::new(AtomicBool::new(false))));
         config
     };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        package::check(&storage::checked_tool_dir(&config, &id)?)
-    }).await;
+    let result = tauri::async_runtime::spawn_blocking(move || task(&config, &id)).await;
     state.jobs.lock().map_err(error)?.remove(&key);
     result.map_err(error)?
+}
+#[tauri::command]
+async fn check_tool_integrity(state: State<'_, AppState>, id: String) -> Result<package::Integrity> {
+    with_idle_tool(&state, id, "integrity", |config, id| {
+        package::check(&storage::checked_tool_dir(config, id)?)
+    }).await
+}
+#[tauri::command]
+async fn clear_tool_data(state: State<'_, AppState>, id: String) -> Result<()> {
+    with_idle_tool(&state, id, "clearData", storage::clear_data).await
 }
 #[tauri::command]
 fn detect_runtimes(state: State<AppState>) -> storage::Detection {
@@ -208,7 +219,7 @@ async fn execute_job(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         if jobs.contains_key(&run_id) { return Err("Duplicate run ID".into()); }
         for (tool, active, _) in jobs.values() {
             if tool != &id { continue; }
-            // Hooks may overlap each other and an action, but never an environment change.
+            // Hooks may overlap each other and an action, but never tool maintenance.
             match (operation.as_str(), active.as_str()) {
                 ("hook", "hook" | "run") | ("run", "hook") => (),
                 _ => return Err("This tool is busy".into()),
@@ -243,7 +254,7 @@ pub fn run() {
             window_state::setup(app, &config).inspect_err(|_| app_log::error(&config, "window", "Window initialization failed"))?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_config, get_versions, clear_app_logs, clear_run_logs, clear_tool_logs, check_tool_integrity, frontend_error, detect_runtimes, dropped_path_kinds, save_config, list_tools, read_tool_icon, import_tool, save_tool_settings, read_document, read_dependencies, open_target, execute_job, cancel_job])
+        .invoke_handler(tauri::generate_handler![get_config, get_versions, clear_app_logs, clear_run_logs, clear_tool_logs, clear_tool_data, check_tool_integrity, frontend_error, detect_runtimes, dropped_path_kinds, save_config, list_tools, read_tool_icon, import_tool, save_tool_settings, read_document, read_dependencies, open_target, execute_job, cancel_job])
         .build(tauri::generate_context!())
         .expect("Unable to start ToolDeck")
         .run(|app, event| {

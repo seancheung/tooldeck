@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ParamForm, ParamPatch } from './paramForm';
 import { appendOutputEvent, stampOutputEvent } from './outputEvents';
 import { actionScope } from './paramSessions';
+import { actionHooks, type ActionHook } from './actionHooks';
 import type { Event, Json, Tool } from './types';
 
 export function useParamHooks(tool: Tool | undefined, actionId: string, form: ParamForm, apply: (patch: ParamPatch, scope: string) => void, visible: boolean, tools: Tool[], clearRun: (scope: string) => void) {
@@ -14,7 +15,10 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
   const closing = useRef(new Map<string, string>());
   const actionRuns = useRef(new Map<string, {runId:string; scope:string}>());
   const scope = tool ? actionScope(tool, actionId) : '';
-  const activeScope = visible && tool?.installed && tool.compatible && tool.manifest.actions[actionId] ? scope : null;
+  const action = tool?.manifest.actions[actionId];
+  const hooks = actionHooks(action);
+  const hookKey = ({event, hookIndex}: ActionHook) => JSON.stringify([scope, event, hookIndex]);
+  const activeScope = visible && tool?.installed && tool.compatible && !tool.issue && action ? scope : null;
   useLayoutEffect(() => {
     setPendingCount(0);
     return () => {
@@ -42,29 +46,29 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
         return true;
       }
     }
-    for (const [hookId, runId] of [...calls.current, ...closing.current]) {
+    for (const [key, runId] of [...calls.current, ...closing.current]) {
       if (runId !== event.runId) continue;
-      if (event.type === 'clearOutput') { clear(JSON.parse(hookId)[0]); return true; }
+      if (event.type === 'clearOutput') { clear(JSON.parse(key)[0]); return true; }
       if (event.type === 'updateParams') {
-        if (closing.current.get(hookId) === runId) return true;
-        try { apply(event.payload, JSON.parse(hookId)[0]); return true; }
+        if (closing.current.get(key) === runId) return true;
+        try { apply(event.payload, JSON.parse(key)[0]); return true; }
         catch (error) { event = {...event, type:'log', payload:{level:'error', message:String(error)}}; }
       }
       setOutputs(previous => ({
         ...previous,
-        [hookId]: appendOutputEvent(previous[hookId] ?? [], event),
+        [key]: appendOutputEvent(previous[key] ?? [], event),
       }));
       return true;
     }
     return false;
   }, [apply, clearRun]);
 
-  function dispatch(hookId: string, values: Record<string, Json>, changedKeys?: string[], overrides = form.overrides) {
-    if (!tool?.installed || !tool.compatible) return;
-    const event = tool.manifest.hooks![hookId].event;
-    const isClose = event === 'actionClose';
+  function dispatch(hook: ActionHook, values: Record<string, Json>, changedKeys?: string[], overrides = form.overrides) {
+    if (!tool?.installed || !tool.compatible || tool.issue) return;
+    const { event, hookIndex } = hook;
+    const isClose = event === 'close';
     const registry = isClose ? closing.current : calls.current;
-    const outputKey = JSON.stringify([scope, hookId]);
+    const outputKey = hookKey(hook);
     const previous = registry.get(outputKey);
     const runId = crypto.randomUUID();
     registry.set(outputKey, runId);
@@ -75,7 +79,7 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
     if (previous) void invoke('cancel_job', { runId: previous }).catch(() => {});
     void invoke('execute_job', {
       id: tool.manifest.id, runId, operation: 'hook', actionId, formOverrides: overrides,
-      params: { hookId, event, changedKeys, values },
+      params: { event, hookIndex, changedKeys, values },
     }).catch(error => receive({runId, type: 'log', payload: {level: 'error', message: String(error)}}))
       .finally(() => {
         parameterRuns.current.delete(runId);
@@ -84,9 +88,9 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
   }
   function commit(key: string, values: Record<string, Json>) {
     if (!activeScope || !tool) return;
-    for (const [hookId, hook] of Object.entries(tool.manifest.hooks ?? {})) {
+    for (const hook of hooks) {
       if (hook.event !== 'paramsChange' || (hook.paramKeys && !hook.paramKeys.includes(key))) continue;
-      dispatch(hookId, values, [key]);
+      dispatch(hook, values, [key]);
     }
   }
 
@@ -97,20 +101,20 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
     const outgoing = last.current;
     const changed = outgoing?.scope !== activeScope;
     if (changed && outgoing && tools.some(t => t.directory === outgoing.tool.directory &&
-      t.manifest.version === outgoing.tool.manifest.version && t.installed && t.compatible)) {
+      t.manifest.version === outgoing.tool.manifest.version && t.installed && t.compatible && !t.issue)) {
       outgoing.close();
     }
     if (!activeScope || !tool) { last.current = null; return; }
-    function notify(type: 'actionOpen' | 'actionClose') {
-      for (const [id, hook] of Object.entries(tool?.manifest.hooks ?? {})) {
-        if (hook.event === type) dispatch(id, form.values);
+    function notify(type: 'open' | 'close') {
+      for (const hook of hooks) {
+        if (hook.event === type) dispatch(hook, form.values);
       }
     }
-    last.current = {scope: activeScope, tool, close: () => notify('actionClose')};
-    if (changed) notify('actionOpen');
+    last.current = {scope: activeScope, tool, close: () => notify('close')};
+    if (changed) notify('open');
   });
 
-  const events = Object.keys(tool?.manifest.hooks ?? {}).flatMap(id => outputs[JSON.stringify([scope, id])] ?? []);
+  const events = hooks.flatMap(hook => outputs[hookKey(hook)] ?? []);
   function trackAction(runId: string) {
     if (tool) actionRuns.current.set(tool.directory, {runId, scope});
   }
@@ -147,8 +151,8 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
   }
   function notifyReset(next: ParamForm) {
     if (!activeScope || !tool) return;
-    for (const [id, hook] of Object.entries(tool.manifest.hooks ?? {})) {
-      if (hook.event === 'actionReset') dispatch(id, next.values, undefined, next.overrides);
+    for (const hook of hooks) {
+      if (hook.event === 'reset') dispatch(hook, next.values, undefined, next.overrides);
     }
   }
   return { events, commit, receive, trackAction, reset, notifyReset, forget, pendingCount, isPending: () => pending.current.size > 0 };
