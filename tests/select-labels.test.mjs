@@ -256,6 +256,30 @@ test('incompatible imports show both Host API versions without an import action'
   }
 });
 
+test('tools directory shows the default action before Open and disables it when the default is selected', () => {
+  const { ToolsDirectorySetting } = loadComponent('src/ToolsDirectorySetting.tsx', {
+    './i18n': i18n, '@tauri-apps/api/core': {}, '@tauri-apps/plugin-dialog': {},
+    '@phosphor-icons/react': { ArrowClockwiseIcon: () => null, ArrowSquareOutIcon: () => null, FolderIcon: () => null },
+  });
+  const defaultPath = 'C:\\AppData\\ToolDeck\\tools';
+  const render = (value, disabled = false) => renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:'zh-CN'},
+    React.createElement(ToolsDirectorySetting, { value, defaultPath, disabled, onChange() {}, onError() {} })));
+  const buttons = html => html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g);
+  const html = render('D:\\MyTools');
+  assert.ok(html.includes('工具目录') && html.includes('D:\\MyTools') && html.includes('不会移动已有文件'));
+  const actions = buttons(html);
+  assert.equal(actions.length, 3);
+  assert.match(actions[1], /使用默认位置/);
+  assert.match(actions[2], /在(资源管理器|文件管理器)中打开/);
+  assert.doesNotMatch(actions[1], /\sdisabled=/);
+  for (const path of [defaultPath, 'c:/AppData/ToolDeck/tools/']) {
+    const defaults = buttons(render(path));
+    assert.match(defaults[1], /\sdisabled=/);
+    assert.doesNotMatch(defaults[2], /\sdisabled=/);
+  }
+  assert.ok(buttons(render('D:\\MyTools', true)).every(button => /\sdisabled=/.test(button)));
+});
+
 test('run data cleanup names the selected tool, warns about data loss and prevents repeat confirmation', () => {
   const { ClearToolDataDialog } = loadComponent('src/ClearToolDataDialog.tsx', {
     './i18n': i18n,

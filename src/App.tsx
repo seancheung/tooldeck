@@ -25,6 +25,8 @@ import { ToolIssuePanel } from './ToolIssuePanel';
 import { formFields, newForm, type ParamForm, type ParamPatch } from './paramForm';
 import { ParamSessions, toolScope, actionScope } from './paramSessions';
 import { useParamHooks } from './useParamHooks';
+import { useToolCatalog } from './useToolCatalog';
+import { ToolsDirectorySetting } from './ToolsDirectorySetting';
 import { appendOutputEvent, stampOutputEvent, chronologicalOutput } from './outputEvents';
 import { latestToolRuns, clearActionRun, clearRunOutput } from './runState';
 import { OutputTable } from './OutputTable';
@@ -51,12 +53,11 @@ function ToolStatus({run}: {run?: Run}) {
 
 export default function App() {
   const { confirm, confirmationDialog } = useConfirmation();
-  const [tools, setTools] = useState<Tool[]>([]);
+  const { tools, favorites, replaceTools, clearTools, removeTool, toggleFavorite } = useToolCatalog();
   const [iconRevisions, setIconRevisions] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState('');
   const [tab, setTab] = useState<'actions'|'settings'|'dependencies'|'docs'>('actions');
   const [expanded, setExpanded] = useState({ all: true, favorites: true });
-  const [favorites, setFavorites] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('tooldeck:favorites') || '[]'); } catch { return []; } });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => { try { return localStorage.getItem('tooldeck:sidebarCollapsed') === 'true'; } catch { return false; } });
   function toggleSidebar() {
     const next = !sidebarCollapsed;
@@ -140,8 +141,23 @@ export default function App() {
 
   async function refresh(prefer?: string) {
     const list = await invoke<Tool[]>('list_tools');
-    setTools(list);
+    replaceTools(list);
     setSelected(current => prefer || (list.some(t => t.manifest.id === current) ? current : list[0]?.manifest.id || ''));
+  }
+  async function applySettings(value: Config) {
+    if (config?.toolsDir !== value.toolsDir) {
+      // The host already uses the new directory. Never send an old close hook
+      // or reuse form values for a tool with the same ID in the new library.
+      hooks.forgetAll();
+      sessions.current = new ParamSessions();
+      currentScope.current = '';
+      clearTools();
+      setSelected('');
+      setRuns({});
+      setIconRevisions({});
+    }
+    setConfig(value);
+    await refresh();
   }
   useEffect(() => {
     let disposed = false; let unlisten: (()=>void)|undefined;
@@ -175,7 +191,6 @@ export default function App() {
   }, [tool?.manifest.docs, tab]);
   useEffect(() => { if (!tool || tool.issue || tab !== 'docs' || !documentId) return; let stale=false; setMarkdown(''); invoke<string>('read_document', { id: selected, documentId }).then(text=>{if(!stale)setMarkdown(text);}).catch(e=>{if(!stale)setMessage(String(e));}); return ()=>{stale=true;}; },[selected, documentId, tab, locale, tool?.issue]);
   useEffect(()=>{ logEnd.current?.scrollIntoView({block:'nearest'}); },[outputEvents.length]);
-  useEffect(()=>{ localStorage.setItem('tooldeck:favorites', JSON.stringify(favorites)); },[favorites]);
 
   function cancelImport() { setPendingImport(undefined); importLock.current = false; }
   function handleImportError(error: unknown) {
@@ -222,7 +237,7 @@ export default function App() {
       if (previous) { hooks.forget(previous); sessions.current.forget(previous); }
       if (updated && !updated.issue) { const first = Object.keys(updated.manifest.actions)[0] || ''; hooks.forget(updated); sessions.current.forget(updated); selectAction(updated, first); setToolSettings(updated.settings); setDocumentId(updated.manifest.docs[0]?.id || ''); setTab('actions'); }
       setRuns(current => Object.fromEntries(Object.entries(current).filter(([,run]) => run.toolId !== result.id)));
-      setTools(imported);
+      replaceTools(imported);
       setSelected(result.id);
       setFormReset(value => value + 1);
       cancelImport();
@@ -308,8 +323,7 @@ export default function App() {
       hooks.forget(tool);
       sessions.current.forget(tool);
       if (currentScope.current && JSON.parse(currentScope.current)[0] === tool.directory) currentScope.current = '';
-      setTools(items => items.filter(item => item.manifest.id !== id));
-      setFavorites(items => items.filter(item => item !== id));
+      removeTool(id);
       setRuns(current => Object.fromEntries(Object.entries(current).filter(([,run]) => run.toolId !== id)));
       setDeleteTarget(undefined);
       await refresh();
@@ -349,7 +363,7 @@ export default function App() {
           {tool.issue ? <Badge variant="warning">{tr("Load error")}</Badge> : <>
             <Badge variant="secondary">{runtimeLabel[tool.manifest.runtime.kind]}</Badge>{needsInstall&&<Badge variant={tool.installed?"success":"warning"}>{tool.installed?tr("Installed"):tr("Not installed")}</Badge>}{!tool.compatible&&<Badge variant="warning">{tr("Unsupported platform")}</Badge>}
           </>}
-        </div></div></div><div className="header-actions"><Button className={`icon-button ${favorites.includes(selected)?'favorited':''}`} aria-label={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} title={tr("Add to favorites")} onClick={()=>setFavorites(f=>f.includes(selected)?f.filter(id=>id!==selected):[...f,selected])}><StarIcon weight={favorites.includes(selected)?'fill':'regular'} size={21}/></Button><Button variant="secondary" className="secondary" disabled={busy||!!tool.issue||!tool.compatible||!needsInstall||tool.installed} onClick={()=>execute('install')}><DownloadSimpleIcon size={17}/>{tr("Install")}</Button>
+        </div></div></div><div className="header-actions"><Button className={`icon-button ${favorites.includes(selected)?'favorited':''}`} aria-label={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} title={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} onClick={()=>toggleFavorite(selected)}><StarIcon weight={favorites.includes(selected)?'fill':'regular'} size={21}/></Button><Button variant="secondary" className="secondary" disabled={busy||!!tool.issue||!tool.compatible||!needsInstall||tool.installed} onClick={()=>execute('install')}><DownloadSimpleIcon size={17}/>{tr("Install")}</Button>
           <Dropdown key={selected} align="end" items={[
             { key: 'integrity', label: tr("Check integrity"), icon: <CheckCircleIcon/>, disabled: maintenanceDisabled, onSelect: () => checkIntegrity(tool) },
             { key: 'uninstall', label: tr("Uninstall"), icon: <MinusCircleIcon/>, disabled: busy || !!tool.issue || !needsInstall || !tool.installed, onSelect: () => execute('uninstall') },
@@ -370,15 +384,15 @@ export default function App() {
       </>}
     </main>
     {message&&<div className="app-notification"><ToastItem key={message} toast={{id:'app-message',description:nativeMessage(locale,message),variant:'default',duration:4000}} fromTop={false} closeLabel={tr("Dismiss")} onDismiss={()=>setMessage('')}/></div>}
-    {settingsOpen&&<SettingsDialog config={config} detection={detection} busy={anyBusy} close={()=>setSettingsOpen(false)} error={setMessage} saved={async value=>{if (config?.dataDir !== value.dataDir) setSelected(''); setConfig(value);await refresh();}}/>}
+    {settingsOpen && config && <SettingsDialog config={config} detection={detection} busy={anyBusy || importing || hooks.pendingCount > 0} close={()=>setSettingsOpen(false)} error={setMessage} saved={applySettings}/>}
     {confirmationDialog}
   </div></LocaleContext.Provider>;
 }
 
-function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Config;detection:Detection;busy:boolean;close:()=>void;error:(s:string)=>void;saved:(c:Config)=>Promise<void>}){
+function SettingsDialog({config,detection,busy,close,error,saved}:{config:Config;detection:Detection;busy:boolean;close:()=>void;error:(s:string)=>void;saved:(c:Config)=>Promise<void>}){
   const { confirm, confirmationDialog } = useConfirmation();
   const tr = useTranslator();
-  const [draft,setDraft]=useState<Config>(config||{dataDir:'',nodePath:'',uvPath:'',locale:'en',showOutputTimestamps:false,allowOverwriteInstall:false}); const [found,setFound]=useState(detection); const [saving,setSaving]=useState(false);
+  const [draft,setDraft]=useState(config); const [found,setFound]=useState(detection); const [saving,setSaving]=useState(false);
   type Versions = {app: string; hostApi: string};
   const [versions, setVersions] = useState<Versions>();
   useEffect(() => {
@@ -399,11 +413,11 @@ function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Confi
       setLogMessage(scope === 'app' ? tr("Cleared {count} application log files", { count }) : tr("Cleared {count} tool log files", { count }));
     } catch(e) {error(String(e));} finally {setClearScope(undefined);}
   }
-  type PathSetting = 'nodePath' | 'uvPath' | 'dataDir';
+  type PathSetting = 'nodePath' | 'uvPath' | 'toolsDir';
   function updatePath(field: PathSetting, path: string) {
     setDraft(current => ({...current, [field]: path}));
   }
-  async function choose(field:PathSetting){try{const value=await open({directory:field==='dataDir',multiple:false,title:field==='dataDir'?tr("Choose application data directory"):tr("Choose executable")});if(typeof value==='string')updatePath(field, value);}catch(e){error(String(e));}}
+  async function choose(field:'nodePath' | 'uvPath'){try{const value=await open({multiple:false,title:tr("Choose executable")});if(typeof value==='string')updatePath(field, value);}catch(e){error(String(e));}}
   async function submit(){setSaving(true);try{const value=await invoke<Config>('save_config',{config:draft});await saved(value);close();}catch(e){error(String(e));}finally{setSaving(false);}}
   return <><Dialog closeLabel={tr("Cancel")} open title={tr("App settings")} className="app-dialog dialog-controls" closable={!saving && !clearing} onOpenChange={open=>{if(!open&&!saving&&!clearing)close();}} footer={<>
       {versions && <div className="mr-auto flex flex-wrap gap-x-3 self-center select-text text-xs text-content-300">
@@ -422,16 +436,9 @@ function SettingsDialog({config,detection,busy,close,error,saved}:{config?:Confi
         </div>
       ))}
       <Button type="button" variant="secondary" onClick={()=>invoke<Detection>('detect_runtimes').then(setFound).catch(e=>error(String(e)))}><ArrowClockwiseIcon size={17}/>{tr("Detect again")}</Button>
-      <div className="section-divider"/><h3>{tr("Application data directory")}</h3>
-      <div className="input-group">
-        <Input aria-label={tr("Application data directory")} value={draft.dataDir} readOnly disabled={saving || clearing}/>
-        <Button variant="secondary" shape="square" disabled={saving || clearing} title={tr("Choose data directory")} onClick={() => choose('dataDir')}><FolderIcon size={20}/></Button>
-      </div>
-      <Button type="button" variant="secondary" className="mt-3" disabled={saving || clearing || !draft.dataDir}
-        onClick={() => invoke('open_target', { target: draft.dataDir }).catch(e => error(String(e)))}>
-        <ArrowSquareOutIcon size={16} aria-hidden="true"/>
-        {navigator.userAgent.includes('Windows') ? tr("Open in File Explorer") : tr("Open in file manager")}
-      </Button>
+      <div className="section-divider"/>
+      <ToolsDirectorySetting value={draft.toolsDir} defaultPath={config.defaultToolsDir} disabled={saving || clearing}
+        onChange={path => updatePath('toolsDir', path)} onError={error}/>
       <div className="section-divider"/><h3>{tr("Tool package imports")}</h3>
       <Checkbox label={tr("Allow reinstalls and downgrades")} value={draft.allowOverwriteInstall ?? false}
         disabled={saving || clearing} aria-describedby="overwrite-install-hint"

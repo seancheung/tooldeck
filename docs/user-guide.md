@@ -15,6 +15,8 @@ Review the automatic hooks in the import dialog. Each hook belongs to a specific
 
 Search the sidebar by name, tool ID or runtime. The star in the tool header adds it to **Favorites**.
 
+Deleting a tool removes it from Favorites immediately. After a successful refresh, including at startup or when you switch libraries, ToolDeck also removes favorites whose IDs are missing from the current library. Tools listed with a load error stay in Favorites.
+
 ## Application settings
 
 Open **App settings** from the sidebar. The lower left shows the current ToolDeck and Host API versions. Each tool’s **Information** tab lists its supported Host API range. The initial display language follows the system language when supported and otherwise defaults to English. Select English or Simplified Chinese and save to switch. A tool can supply translated field labels, documentation and script output.
@@ -23,9 +25,20 @@ Leave the Node.js and uv paths blank for automatic detection. If detection fails
 
 **Allow reinstalls and downgrades** is off by default. When a ZIP has the same tool ID as an existing tool, ToolDeck normally accepts only a newer version. To import the same version or an older one, enable **Allow reinstalls and downgrades** in **App settings** and save. Import the ZIP and review both versions before confirming.
 
+### Choose the tools directory
+
+In **App settings**, **Tools directory** defaults to the `tools/` folder in the application data directory. Choose the folder that directly contains the tool ID folders. For example, if a tool lives at `D:\MyTools\org.tooldeck.subtitle-tool`, select `D:\MyTools`.
+
+- **Use default location** resets the field to the default path. The button is disabled when that path is already selected.
+- **Open in File Explorer** on Windows or **Open in file manager** on other platforms opens the displayed folder, even before you save.
+
+Saving switches libraries immediately without moving files. Select the previous directory and save to switch back. Application logs and `config.json` keep their fixed locations.
+
 ## Import, uninstall or delete
 
 ToolDeck checks every file directly referenced by the manifest, including all translations of each guide. Custom import rules cannot exclude these files. If a file is missing or blocked by a built-in rule, ToolDeck reports the path and reason and leaves the installed tool untouched.
+
+ToolDeck uses randomly named subfolders of `.imports/` in the active tools directory to preview packages, install confirmed imports and roll back failed replacements. ToolDeck manages these temporary files and keeps the `.imports/` folder for reuse. No manual cleanup is needed.
 
 | Operation | Effect |
 | --- | --- |
@@ -53,23 +66,21 @@ This read-only check runs only when you select it. It never repairs or restores 
 
 ## Find outputs and logs
 
-Each tool has a directory under `tools/<id>/` in the **Application data directory**. Its `.tooldeck/` directory holds the following items.
+Each tool has its own `<id>/` folder directly inside the selected tools directory. Its `.tooldeck/` folder holds the following items.
 
-| Path relative to the tool directory | Contents |
+| Path relative to `<id>/` | Contents |
 | --- | --- |
 | `.tooldeck/data/` | Persistent run data, including sessions, history and caches |
 | `.tooldeck/settings.json` | Saved tool settings |
 | `.tooldeck/package.json` | Tool version, import time, relative file paths and SHA-256 hashes |
 | `.tooldeck/logs/` | Tool run logs |
 
-Retained items stay in place when you delete the tool. Changing the application data directory switches libraries and leaves existing files in place. To return to a library, select its directory again.
-
-In **App settings**, select **Open in File Explorer** on Windows or **Open in file manager** on other platforms under **Application data directory**. This opens the displayed folder even before you save a new selection. Log cleanup uses the saved data directory.
+Retained items stay in place when you delete the tool.
 
 Application and tool logs use the local date and roll over at midnight.
 
-- **Application logs** in `logs/YYYY-MM-DD.log` include a timestamp, level (INFO, WARN or ERROR), module and event. They cover startup and exit, configuration changes, imports, runtimes, job outcomes and errors. The first write each day removes application logs older than 30 days.
-- **Tool logs** in `tools/<id>/.tooldeck/logs/YYYY-MM-DD.log` contain one JSON event per line, including script output. Use `runId` to distinguish runs and find the corresponding application log entries. Tool logs are exempt from the 30-day cleanup.
+- **Application logs** are stored in `logs/YYYY-MM-DD.log` under the application data directory. Each entry includes a timestamp, level (INFO, WARN or ERROR), module and event. They cover startup and exit, configuration changes, imports, runtimes, job outcomes and errors. The first write each day removes application logs older than 30 days.
+- **Tool logs** are stored in `<id>/.tooldeck/logs/YYYY-MM-DD.log` under the tools directory. They contain one JSON event per line, including script output. Use `runId` to distinguish runs and find the corresponding application log entries. Tool logs are exempt from the 30-day cleanup.
 
 ### Clear run data
 
@@ -82,7 +93,7 @@ Tool files, installed dependencies, settings, run logs and all files outside thi
 ### Clear logs
 
 - To clear one tool's logs, open its **…** menu in the upper right, choose **Clear logs** and confirm. Wait for any active job on that tool to finish first. When deleting a tool, you can also select **Run logs for this tool**.
-- In **App settings** under **Logs**, choose **Clear application logs** to delete only application logs. Choose **Clear all tool logs** to delete logs for all tools, including deleted tools.
+- In **App settings** under **Logs**, choose **Clear application logs** to delete only application logs. **Clear all tool logs** deletes logs in the last saved tools directory, including logs retained for deleted tools.
 
 Cleanup removes only files named `YYYY-MM-DD.log` with a valid date directly in each selected log directory. Other files and subdirectories remain untouched. The result shows the number of files deleted.
 

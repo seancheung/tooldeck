@@ -133,8 +133,8 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
     setPendingCount(pending.current.size);
     setOutputs(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => JSON.parse(key)[0] !== scope)));
   }
-  function forget(removed: Tool) {
-    const belongs = (scope: string) => JSON.parse(scope)[0] === removed.directory;
+  function forgetMatching(removed?: Tool) {
+    const belongs = (scope: string) => !removed || JSON.parse(scope)[0] === removed.directory;
     for (const registry of [calls.current, closing.current]) {
       for (const [key, runId] of registry) {
         if (!belongs(JSON.parse(key)[0])) continue;
@@ -145,7 +145,7 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
       }
     }
     for (const [key, run] of actionRuns.current) if (belongs(run.scope)) actionRuns.current.delete(key);
-    if (last.current?.tool.directory === removed.directory) last.current = null;
+    if (!removed || last.current?.tool.directory === removed.directory) last.current = null;
     setPendingCount(pending.current.size);
     setOutputs(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !belongs(JSON.parse(key)[0]))));
   }
@@ -155,5 +155,7 @@ export function useParamHooks(tool: Tool | undefined, actionId: string, form: Pa
       if (hook.event === 'reset') dispatch(hook, next.values, undefined, next.overrides);
     }
   }
-  return { events, commit, receive, trackAction, reset, notifyReset, forget, pendingCount, isPending: () => pending.current.size > 0 };
+  return { events, commit, receive, trackAction, reset, notifyReset,
+    forget: (tool: Tool) => forgetMatching(tool), forgetAll: () => forgetMatching(),
+    pendingCount, isPending: () => pending.current.size > 0 };
 }

@@ -6,17 +6,42 @@ use std::{cmp::Ordering, fs, io, path::{Path, PathBuf}};
 
 pub fn tool_dir(config: &Config, id: &str) -> Result<PathBuf> {
     if !valid_tool_id(id) { return Err("Invalid tool ID".into()); }
-    Ok(Path::new(&config.data_dir).join("tools").join(id))
+    Ok(config.tools_root()?.join(id))
+}
+
+pub fn initialize_tools_root(config: &Config) -> Result<()> {
+    fs::create_dir_all(config.tools_root()?).inspect_err(|e| app_log::io_failure(config, "Initialize library", e)).map_err(error)
+}
+
+pub fn checked_tools_root(config: &Config) -> Result<PathBuf> {
+    let root = config.tools_root()?;
+    if fs::symlink_metadata(root).map_err(error)?.file_type().is_symlink() {
+        return Err("Tool directory cannot be an external link".into());
+    }
+    let resolved = root.canonicalize().map_err(error)?;
+    if resolved.components().any(|c| c.as_os_str().eq_ignore_ascii_case(IMPORTS_DIR)) {
+        return Err("Choose a tools directory outside the import workspace".into());
+    }
+    let app = Path::new(&config.data_dir).canonicalize().map_err(error)?;
+    if resolved == app || resolved.starts_with(app.join("logs")) {
+        return Err("Choose a tools directory separate from the application data and log directories".into());
+    }
+    Ok(resolved)
+}
+
+pub fn open_library(config: &Config) -> Result<fs::ReadDir> {
+    initialize_tools_root(config)?;
+    checked_tools_root(config)?;
+    // Keep normal paths for the UI and the script host, including on Windows.
+    fs::read_dir(&config.tools_dir).inspect_err(|e| app_log::io_failure(config, "Read library", e)).map_err(error)
 }
 
 // Never follow links out of the library when replacing or pruning tool state.
 pub fn checked_tool_dir(config: &Config, id: &str) -> Result<PathBuf> {
     if !valid_tool_id(id) { return Err("Invalid tool ID".into()); }
-    let base = Path::new(&config.data_dir).canonicalize().map_err(error)?;
-    let tools = base.join("tools");
-    let dir = tools.join(id);
+    let dir = checked_tools_root(config)?.join(id);
     let state = dir.join(".tooldeck");
-    for path in [&tools, &dir, &state, &state.join("data"), &state.join("logs"), &state.join("settings.json")] {
+    for path in [&dir, &state, &state.join("data"), &state.join("logs"), &state.join("settings.json")] {
         if path.try_exists().map_err(error)? && path.canonicalize().map_err(error)? != *path {
             return Err("Tool directory cannot be an external link".into());
         }
@@ -103,14 +128,12 @@ fn load_tool(config: &Config, dir: &Path, id: &str) -> Result<Tool> {
 
 pub fn list(config: &Config) -> Result<Vec<Tool>> {
     let started = std::time::Instant::now();
-    let root = Path::new(&config.data_dir).join("tools");
-    fs::create_dir_all(&root).inspect_err(|e| app_log::io_failure(config, "Initialize library", e)).map_err(error)?;
     let mut tools = vec![];
-    for item in fs::read_dir(root).inspect_err(|e| app_log::io_failure(config, "Read library", e)).map_err(error)? {
-        let Ok(item) = item.inspect_err(|e| app_log::io_failure(config, "Read library entry", e)) else { continue };
+    for item in open_library(config)? {
+        let item = item.inspect_err(|e| app_log::io_failure(config, "Read library entry", e)).map_err(error)?;
         let dir = item.path();
         let Some(id) = dir.file_name().and_then(|s| s.to_str()).filter(|s| valid_tool_id(s)) else { continue };
-        let Ok(kind) = item.file_type().inspect_err(|e| app_log::io_failure(config, "Inspect library entry", e)) else { continue };
+        let kind = item.file_type().inspect_err(|e| app_log::io_failure(config, "Inspect library entry", e)).map_err(error)?;
         if !kind.is_dir() || !has_tool_files(&dir) { continue; }
         tools.push(load_tool(config, &dir, id).unwrap_or_else(|issue| Tool {
             manifest: display_manifest(&dir, id, &config.locale), directory: dir.to_string_lossy().into(),
@@ -217,8 +240,15 @@ pub fn import_zip(config: &Config, file: &str) -> ImportResponse {
     import_zip_confirmed(config, file, None)
 }
 pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&ImportResult>) -> ImportResponse {
-    let stage = Path::new(&config.data_dir).join(".imports").join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir_all(&stage).inspect_err(|e| app_log::io_failure(config, "Create import directory", e)).map_err(error)?;
+    // Stage on the same volume as the tools so replacement and rollback use local renames.
+    initialize_tools_root(config)?;
+    let imports = checked_tools_root(config)?.join(IMPORTS_DIR);
+    fs::create_dir_all(&imports).inspect_err(|e| app_log::io_failure(config, "Create import directory", e)).map_err(error)?;
+    if imports.canonicalize().map_err(error)? != imports {
+        return Err("Import directory cannot be an external link".into());
+    }
+    let stage = imports.join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&stage).inspect_err(|e| app_log::io_failure(config, "Create import directory", e)).map_err(error)?;
     let mut phase = "extract";
     let outcome = (|| -> ImportResponse {
         let input = fs::File::open(file).inspect_err(|e| app_log::io_failure(config, "Open tool package", e)).map_err(error)?;
@@ -277,7 +307,6 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
             (".tooldeck/data", dest.join(".tooldeck/data").is_dir()),
             (".tooldeck/logs", dest.join(".tooldeck/logs").is_dir()),
         ];
-        fs::create_dir_all(dest.parent().unwrap()).map_err(error)?;
         let backup = stage.join(".previous-tool");
         phase = "replace";
         if dest.try_exists().map_err(error)? { fs::rename(&dest, &backup).map_err(error)?; }
@@ -317,10 +346,8 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
             }
             if backup.exists() {
                 if let Err(restore_error) = fs::rename(&backup, &dest) {
-                    // Keep the backup if restoration fails; do not remove it with the staging folder.
-                    let recovery = Path::new(&config.data_dir).join(format!("recovery-{}", uuid::Uuid::new_v4()));
-                    let recovered = fs::rename(&backup, &recovery);
-                    return Err(format!("Import failed: {e}. Restore failed: {restore_error}. Backup: {} ({recovered:?})", recovery.display()).into());
+                    // Leave the backup intact in this transaction's private directory.
+                    return Err(format!("Import failed: {e}. Restore failed: {restore_error}. Backup: {}", backup.display()).into());
                 }
             }
             app_log::warn(config, "import", format!("Rolled back replacement tool={}", manifest.id));

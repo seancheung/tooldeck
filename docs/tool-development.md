@@ -66,7 +66,7 @@ Zip the two files with `manifest.yaml` at the archive root. Import the ZIP, inst
 | Top-level key | Required | Value and purpose |
 | --- | --- | --- |
 | `manifestVersion` | Yes | Integer `1`, the package format version. |
-| `id` | Yes | Stable tool identifier; also identifies its settings and persistent data. |
+| `id` | Yes | Stable identifier for the tool, its settings and its persistent data. ToolDeck reserves `.imports` for temporary import files. |
 | `name` | Yes | Display text or a locale map; a map with no matching translation falls back to the ID. |
 | `version` | Yes | Tool release as a SemVer string, e.g. `"1.2.0"`. |
 | `description` | No | Summary shown under the tool name; accepts translated text. |
@@ -292,13 +292,13 @@ Installed package’s SemVer `version` from the manifest. Use it to identify the
 
 ### `ctx.paths.tool`
 
-Package root for reading bundled resources. It is also the action process’s working directory; do not depend on the directory from which the user launched the app.
+The package root is the action process’s working directory. Users can choose its parent directory in **App settings**. Use `ctx.paths.tool` to locate bundled resources.
 
 <a id="ctx-property-paths-data"></a>
 
 ### `ctx.paths.data`
 
-ToolDeck creates `tools/<id>/.tooldeck/data/` before running an action or hook. Access this persistent directory through `ctx.paths.data` in Python and Node.js or `TOOLDECK_DATA_DIR` in Bash and PowerShell. Use the supplied path for sessions, caches and state across invocations. Read user-selected final output destinations from action parameters.
+ToolDeck creates `.tooldeck/data/` inside the package root before running an action or hook. Access this persistent directory through `ctx.paths.data` in Python and Node.js or `TOOLDECK_DATA_DIR` in Bash and PowerShell. Use the supplied path for sessions, caches and state across invocations. Read user-selected final output destinations from action parameters.
 
 Upgrades, reinstalls, downgrades and environment removal preserve run data. When deleting a tool, users can choose to delete its run data separately. Reimporting the same tool ID automatically makes retained data available, regardless of the settings restoration choice.
 

@@ -24,7 +24,7 @@ pub struct AppState {
 impl AppState { fn config(&self) -> Result<Config> { Ok(self.config.lock().map_err(error)?.clone()) } }
 
 #[tauri::command]
-fn get_config(state: State<AppState>) -> Result<Config> { state.config() }
+fn get_config(state: State<AppState>) -> Result<ConfigView> { state.config().map(Config::view) }
 #[tauri::command]
 fn get_versions(app: tauri::AppHandle) -> Value {
     serde_json::json!({"app": app.package_info().version.to_string(), "hostApi": HOST_API_VERSION})
@@ -121,22 +121,21 @@ async fn dropped_path_kinds(paths: Vec<PathBuf>) -> Result<Vec<Option<&'static s
     }).await.map_err(error)
 }
 #[tauri::command]
-fn save_config(state: State<AppState>, config: Config) -> Result<Config> {
+fn save_config(state: State<AppState>, config: Config) -> Result<ConfigView> {
     let previous = state.config()?;
     save_config_inner(&state, config).inspect(|saved| {
-        let changed = saved.data_dir != previous.data_dir;
-        if changed { app_log::info(&previous, "settings", "Switching data directory"); }
-        app_log::info(saved, "settings", format!("Saved configuration dataDirChanged={changed} nodePathChanged={} uvPathChanged={}",
+        let changed = saved.tools_dir != previous.tools_dir;
+        app_log::info(saved, "settings", format!("Saved configuration toolsDirChanged={changed} nodePathChanged={} uvPathChanged={}",
             saved.node_path != previous.node_path, saved.uv_path != previous.uv_path));
-    }).inspect_err(|_| app_log::warn(&previous, "settings", "Configuration save failed"))
+    }).inspect_err(|_| app_log::warn(&previous, "settings", "Configuration save failed")).map(Config::view)
 }
 fn save_config_inner(state: &AppState, config: Config) -> Result<Config> {
-    if !state.jobs.lock().map_err(error)?.is_empty() { return Err("Wait for running jobs before changing settings".into()); }
+    let jobs = state.jobs.lock().map_err(error)?;
+    if !jobs.is_empty() { return Err("Wait for running jobs before changing settings".into()); }
+    let config = config.with_data_dir(state.config()?.data_dir);
     if !matches!(config.locale.as_str(), "en" | "zh-CN") { return Err("Unsupported display language".into()); }
-    if !std::path::Path::new(&config.data_dir).is_absolute() { return Err("Data directory must be an absolute path".into()); }
     for path in [&config.node_path, &config.uv_path] { if !path.is_empty() && !std::path::Path::new(path).is_file() { return Err(format!("Executable does not exist: {path}")); } }
-    std::fs::create_dir_all(std::path::Path::new(&config.data_dir).join("tools"))
-        .inspect_err(|e| app_log::io_failure(&config, "Initialize tools directory", e)).map_err(error)?;
+    storage::open_library(&config)?;
     write_json(&state.config_file, &config)?;
     *state.config.lock().map_err(error)? = config.clone();
     Ok(config)
@@ -152,12 +151,12 @@ fn read_tool_icon(state: State<AppState>, id: String) -> Result<Vec<u8>> {
     std::fs::read(dir.join(icon)).inspect_err(|e| app_log::io_failure(&config, "Read tool icon", e)).map_err(error)
 }
 #[tauri::command]
-async fn import_tool(app: tauri::AppHandle, state: State<'_, AppState>, path: String, confirmation: Option<storage::ImportResult>) -> storage::ImportResponse {
-    let config = state.config()?;
+async fn import_tool(app: tauri::AppHandle, path: String, confirmation: Option<storage::ImportResult>) -> storage::ImportResponse {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let jobs = state.jobs.lock().map_err(error)?;
         if !jobs.is_empty() { return Err("Wait for running jobs before importing".into()); }
+        let config = state.config()?;
         match confirmation.as_ref() {
             Some(confirmed) => storage::import_zip_confirmed(&config, &path, Some(confirmed)),
             None => storage::import_zip(&config, &path),
@@ -240,9 +239,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let config_file = app.path().app_config_dir()?.join("config.json");
-            let default = Config { show_output_timestamps: false, allow_overwrite_install: false, locale: locale::system_locale(), data_dir: app.path().app_data_dir()?.to_string_lossy().into(), node_path: String::new(), uv_path: String::new() };
+            let data_dir = app.path().app_data_dir()?.to_string_lossy().into_owned();
+            let default = Config { locale: locale::system_locale(), ..Default::default() }.with_data_dir(data_dir.clone());
             let config = match std::fs::read(&config_file) {
-                Ok(bytes) => serde_json::from_slice(&bytes).inspect_err(|_| app_log::error(&default, "app", "Invalid configuration file"))?,
+                Ok(bytes) => serde_json::from_slice::<Config>(&bytes)
+                    .inspect_err(|_| app_log::error(&default, "app", "Invalid configuration file"))?.with_data_dir(data_dir),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => default,
                 Err(e) => { app_log::io_failure(&default, "Read configuration", &e); return Err(e.into()); }
             };

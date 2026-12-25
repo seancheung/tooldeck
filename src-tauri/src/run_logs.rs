@@ -57,7 +57,7 @@ pub struct RunLog(Mutex<RunWriter>);
 impl RunLog {
     pub fn new(config: &Config, id: &str) -> Result<Self> {
         if !valid_tool_id(id) { return Err("Invalid tool ID".into()); }
-        fs::create_dir_all(&config.data_dir).map_err(error)?;
+        crate::storage::initialize_tools_root(config)?;
         let dir = crate::storage::checked_tool_dir(config, id)?.join(".tooldeck/logs");
         fs::create_dir_all(&dir).map_err(error)?;
         let date = Local::now().date_naive();
@@ -124,10 +124,8 @@ fn clear_directory(dir: &Path) -> Result<usize> {
 }
 
 fn clear_matching(config: &Config, tool: Option<&str>) -> Result<usize> {
-    let root = Path::new(&config.data_dir);
-    if !root.join("tools").try_exists().map_err(error)? { return Ok(0); }
-    let tools = root.canonicalize().map_err(error)?.join("tools");
-    check_directory(&tools)?;
+    if !config.tools_root()?.try_exists().map_err(error)? { return Ok(0); }
+    let tools = crate::storage::checked_tools_root(config)?;
     if let Some(id) = tool { return clear_directory(&tools.join(id)); }
 
     // Include retained logs even when the tool itself has been deleted.
@@ -162,7 +160,8 @@ mod tests {
 
     fn fixture() -> (PathBuf, Config) {
         let root = std::env::temp_dir().join(format!("tooldeck-logs-test-{}", uuid::Uuid::new_v4()));
-        let config = Config { show_output_timestamps: true, allow_overwrite_install: false, locale: "en".into(), data_dir: root.to_string_lossy().into(), node_path: String::new(), uv_path: String::new() };
+        let config = Config { show_output_timestamps: true, locale: "en".into(), ..Default::default() }
+            .with_data_dir(root.to_string_lossy().into());
         (root, config)
     }
 

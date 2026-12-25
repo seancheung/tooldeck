@@ -6,7 +6,8 @@ use std::{fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{Atom
 fn fixture(name: &str) -> (Config, String) {
     let root = std::env::temp_dir().join(format!("tooldeck-integration-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
-    let config = Config { show_output_timestamps: true, allow_overwrite_install: false, locale: "en".into(), data_dir: root.to_string_lossy().into(), node_path: which::which("node").unwrap().to_string_lossy().into(), uv_path: std::env::var("TOOLDECK_TEST_UV").unwrap_or_default() };
+    let config = Config { show_output_timestamps: true, locale: "en".into(), node_path: which::which("node").unwrap().to_string_lossy().into(),
+        uv_path: std::env::var("TOOLDECK_TEST_UV").unwrap_or_default(), ..Default::default() }.with_data_dir(root.to_string_lossy().into());
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples").join(name);
     let archive = root.join("tool.zip");
     let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
@@ -32,6 +33,116 @@ fn flag() -> Arc<AtomicBool> { Arc::new(AtomicBool::new(false)) }
 fn application_log(config: &Config) -> String {
     fs::read_dir(Path::new(&config.data_dir).join("logs")).unwrap()
         .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok()).collect()
+}
+
+#[test]
+fn switching_tools_directories_is_immediate_and_keeps_application_files_fixed() {
+    let (config, id) = fixture("node-example");
+    let root = Path::new(&config.data_dir);
+    let original = root.join("tools").join(&id);
+    // Optionally exercise the entire import and replacement path on a different volume.
+    let parent = std::env::var_os("TOOLDECK_TEST_TOOLS_PARENT").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let other = parent.join(format!("My Tools-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&other).unwrap();
+    let state = crate::AppState {
+        config_file: root.join("config.json"), config: Arc::new(Mutex::new(config.clone())),
+        jobs: Mutex::new(Default::default()),
+    };
+    let mut draft = serde_json::to_value(config.clone().view()).unwrap();
+    assert_eq!(draft["defaultToolsDir"], json!(root.join("tools")));
+    assert_eq!(draft["toolsDir"], draft["defaultToolsDir"]);
+    assert!(draft.get("dataDir").is_none());
+    draft["toolsDir"] = json!(other);
+    draft["dataDir"] = json!(other);
+    draft["defaultToolsDir"] = json!(other);
+    let saved = crate::save_config_inner(&state, serde_json::from_value(draft).unwrap()).unwrap();
+    assert_eq!(saved.data_dir, config.data_dir);
+    assert_eq!(saved.default_tools_dir(), root.join("tools"));
+    assert!(storage::list(&state.config().unwrap()).unwrap().is_empty());
+    assert!(original.join("manifest.yaml").is_file());
+    let disk = read_json(&state.config_file);
+    assert_eq!(disk["toolsDir"], json!(other));
+    assert!(disk.get("dataDir").is_none() && disk.get("defaultToolsDir").is_none());
+    let reloaded = serde_json::from_value::<Config>(disk).unwrap().with_data_dir(config.data_dir.clone());
+    assert_eq!(reloaded.tools_dir, other);
+
+    let archive = root.join("tool.zip");
+    let path = archive.to_str().unwrap();
+    let preview = storage::import_zip(&saved, path).unwrap();
+    assert_eq!(fs::read_dir(other.join(".imports")).unwrap().count(), 0);
+    storage::import_zip_confirmed(&saved, path, Some(&preview)).unwrap();
+    assert_eq!(fs::read_dir(other.join(".imports")).unwrap().count(), 0);
+    assert!(!root.join(".imports").exists());
+    assert!(other.join(&id).join("manifest.yaml").is_file());
+    assert!(!other.join("tools").exists() && !other.join("logs").exists() && !other.join("config.json").exists());
+    assert_eq!(application_log(&saved).matches("Import completed").count(), 2);
+
+    let custom_tool = other.join(&id);
+    let settings = custom_tool.join(".tooldeck/settings.json");
+    write_json(&settings, &json!({"prefix":"Custom"})).unwrap();
+    let enabled = Config { allow_overwrite_install: true, ..saved.clone() };
+    let reinstall = storage::import_zip(&enabled, path).unwrap();
+    assert_eq!(reinstall.version_change, Some(storage::VersionChange::Reinstall));
+    storage::import_zip_confirmed(&enabled, path, Some(&reinstall)).unwrap();
+    assert_eq!(read_json(&settings)["prefix"], "Custom");
+    assert!(!original.join(".tooldeck/settings.json").exists());
+    assert_eq!(fs::read_dir(other.join(".imports")).unwrap().count(), 0);
+
+    for current in [&config, &saved] {
+        crate::run_logs::RunLog::new(current, &id).unwrap().finish().unwrap();
+    }
+    assert_eq!(crate::clear_logs(&saved, None).unwrap(), 1);
+    assert!(!other.join(&id).join(".tooldeck/logs").exists());
+    assert!(original.join(".tooldeck/logs").is_dir());
+    let mut reset = saved;
+    reset.tools_dir = reset.default_tools_dir();
+    crate::save_config_inner(&state, reset).unwrap();
+    let visible = storage::list(&state.config().unwrap()).unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(Path::new(&visible[0].directory), original);
+    assert!(other.join(&id).join("manifest.yaml").is_file());
+    fs::remove_dir_all(other).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn invalid_or_busy_tools_directory_changes_leave_the_active_library_intact() {
+    let (config, id) = fixture("node-example");
+    let root = Path::new(&config.data_dir);
+    let state = crate::AppState {
+        config_file: root.join("config.json"), config: Arc::new(Mutex::new(config.clone())),
+        jobs: Mutex::new(Default::default()),
+    };
+    write_json(&state.config_file, &config).unwrap();
+    let before = read_json(&state.config_file);
+    for tools_dir in [PathBuf::from("relative"), root.to_owned(), root.join("logs"), config.tools_dir.join(".imports"), root.join("tool.zip")] {
+        assert!(crate::save_config_inner(&state, Config { tools_dir, ..config.clone() }).is_err());
+    }
+    state.jobs.lock().unwrap().insert("active".into(), (id, "run".into(), flag()));
+    assert!(crate::save_config_inner(&state, Config { tools_dir: root.join("other"), ..config.clone() }).is_err());
+    assert!(!root.join("other").exists());
+    assert_eq!(state.config().unwrap().tools_dir, config.tools_dir);
+    assert_eq!(read_json(&state.config_file), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn import_workspace_is_excluded_from_tools_and_log_cleanup() {
+    let (config, id) = fixture("node-example");
+    let imports = config.tools_dir.join(".imports");
+    let logs = imports.join(".tooldeck/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let log = logs.join("2026-01-01.log");
+    fs::write(&log, "untouched").unwrap();
+    fs::write(imports.join("manifest.yaml"), "invalid").unwrap();
+    assert!(!valid_tool_id(".IMPORTS"));
+    assert!(storage::tool_dir(&config, ".imports").is_err());
+    let visible = storage::list(&config).unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].manifest.id, id);
+    assert_eq!(crate::run_logs::clear(&config).unwrap(), 0);
+    assert!(log.is_file());
+    fs::remove_dir_all(config.data_dir).unwrap();
 }
 
 #[test]
@@ -974,7 +1085,7 @@ fn overwrite_install_requires_opt_in_at_preview_and_confirmation() {
     let (config, id) = fixture("node-example");
     let mut saved = serde_json::to_value(&config).unwrap();
     saved["allowOverwriteInstall"] = json!(true);
-    let enabled: Config = serde_json::from_value(saved).unwrap();
+    let enabled = serde_json::from_value::<Config>(saved).unwrap().with_data_dir(config.data_dir.clone());
     let archive = Path::new(&config.data_dir).join("tool.zip");
     let path = archive.to_str().unwrap();
     let dir = storage::tool_dir(&config, &id).unwrap();
@@ -1077,7 +1188,7 @@ fn saved_locale_drives_catalog_and_document_variants() {
     ] {
         config.locale = locale.into();
         write_json(&file, &config).unwrap();
-        let persisted: Config = serde_json::from_value(read_json(&file)).unwrap();
+        let persisted = serde_json::from_value::<Config>(read_json(&file)).unwrap().with_data_dir(config.data_dir.clone());
         let tool = storage::list(&persisted).unwrap().pop().unwrap();
         assert_eq!(tool.manifest.name, name);
         let docs = &tool.manifest.docs;
@@ -1085,7 +1196,7 @@ fn saved_locale_drives_catalog_and_document_variants() {
         assert_eq!((&*docs[0].title, &*docs[0].path), (title, path));
         assert!(Path::new(&tool.directory).join(path).is_file());
     }
-    let defaults: Config = serde_json::from_value(json!({"dataDir":"example"})).unwrap();
+    let defaults: Config = serde_json::from_value(json!({})).unwrap();
     assert_eq!(defaults.locale, crate::locale::system_locale());
     assert!(!defaults.allow_overwrite_install);
 }

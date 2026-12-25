@@ -116,8 +116,13 @@ for (const scenario of ['overwrite','upgrade','relocate']) {
     hooks.commit('text',{text:'edited'}); const oldChange=calls.at(-1).runId;
     hooks.receive({runId:oldOpen,type:'output',payload:'old output'});
     cache.patch(actionScope(old,'create'),{text:{value:'edited',visible:false}});
-    hooks.forget(old); cache.forget(old);
-    hooks.forget(updated); cache.forget(updated);
+    if (scenario === 'relocate') {
+      hooks.forgetAll();
+      cache.forget(old);
+    } else {
+      hooks.forget(old); cache.forget(old);
+      hooks.forget(updated); cache.forget(updated);
+    }
     const before=calls.length;
     hooks=render(updated,'new default');
     assert.deepEqual(hooks.events,[]);
@@ -239,7 +244,7 @@ function hookHost() {
   const react={
     useRef(value) {const i=cursor++; return slots[i]??= {current:value};},
     useState(value) {
-      const i=cursor++; if (!(i in slots)) slots[i]=value;
+      const i=cursor++; if (!(i in slots)) slots[i]=typeof value==='function'?value():value;
       return [slots[i],next=>{slots[i]=typeof next==='function'?next(slots[i]):next;}];
     },
     useCallback(fn) {cursor++; return fn;},
@@ -258,6 +263,53 @@ function hookHost() {
     return result;
   }};
 }
+
+function catalogHost(t, ids) {
+  const storage=new Map([['tooldeck:favorites',JSON.stringify(ids)]]);
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{value:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},configurable:true});
+  t.after(()=>{
+    if (previous) Object.defineProperty(globalThis,'localStorage',previous);
+    else delete globalThis.localStorage;
+  });
+  const host=hookHost();
+  const {useToolCatalog}=load('src/useToolCatalog.ts',{react:{...host.react,useEffect:host.react.useLayoutEffect}});
+  return {render:()=>host.render(useToolCatalog),saved:()=>JSON.parse(storage.get('tooldeck:favorites'))};
+}
+
+test('favorites are pruned only after a successful catalog load and include tools with issues',t=>{
+  const {render,saved}=catalogHost(t,['a','missing','broken']);
+  const a=tool('a'),broken={...tool('broken'),installed:false,compatible:false,issue:'Invalid manifest'};
+  const initial=render();
+  assert.deepEqual(initial.tools,[]);
+  assert.deepEqual(saved(),['a','missing','broken']);
+  initial.replaceTools([a,broken]);
+  assert.deepEqual(render().favorites,['a','broken']);
+  assert.deepEqual(saved(),['a','broken']);
+  render().clearTools();
+  assert.deepEqual(render().tools,[]);
+  assert.deepEqual(saved(),['a','broken']);
+  render().replaceTools([{...a,directory:'another-library/a'},tool('missing')]);
+  assert.deepEqual(render().favorites,['a']);
+  assert.deepEqual(saved(),['a']);
+  render().replaceTools([]);
+  assert.deepEqual(render().favorites,[]);
+  assert.deepEqual(saved(),[]);
+});
+
+test('deletion immediately removes the favorite even if refresh fails, and reimport stays unstarred',t=>{
+  const {render,saved}=catalogHost(t,['a']);
+  const a=tool('a'),b=tool('b');
+  render().replaceTools([a,b]);
+  render().toggleFavorite('b');
+  assert.deepEqual(render().favorites,['a','b']);
+  render().removeTool('a');
+  assert.deepEqual(render().tools,[b]);
+  assert.deepEqual(saved(),['b']);
+  render().replaceTools([a,b]);
+  assert.deepEqual(render().favorites,['b']);
+  assert.deepEqual(saved(),['b']);
+});
 
 test('actions with identical parameters trigger only their own declared handlers',()=>{
   const host=hookHost(), calls=[], a=tool('a');

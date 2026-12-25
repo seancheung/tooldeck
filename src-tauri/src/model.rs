@@ -8,15 +8,47 @@ pub type Result<T> = std::result::Result<T, String>;
 pub fn error(e: impl std::fmt::Display) -> String { e.to_string() }
 
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
-    pub data_dir: String,
+    // Only the host can set the application data root. It never comes from JSON or IPC.
+    #[serde(skip)] pub data_dir: String,
+    #[serde(default)] pub tools_dir: PathBuf,
     #[serde(default)] pub show_output_timestamps: bool,
     #[serde(default)] pub allow_overwrite_install: bool,
     #[serde(default = "crate::locale::system_locale")] pub locale: String,
     #[serde(default)] pub node_path: String,
     #[serde(default)] pub uv_path: String,
+}
+
+impl Config {
+    pub fn with_data_dir(mut self, data_dir: String) -> Self {
+        self.data_dir = data_dir;
+        if self.tools_dir.as_os_str().is_empty() {
+            self.tools_dir = self.default_tools_dir();
+        }
+        self
+    }
+
+    pub fn default_tools_dir(&self) -> PathBuf {
+        Path::new(&self.data_dir).join("tools")
+    }
+
+    pub fn tools_root(&self) -> Result<&Path> {
+        if !self.tools_dir.is_absolute() { return Err("Tools directory must be an absolute path".into()); }
+        Ok(&self.tools_dir)
+    }
+
+    pub fn view(self) -> ConfigView {
+        ConfigView { default_tools_dir: self.default_tools_dir(), config: self }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigView {
+    #[serde(flatten)] config: Config,
+    default_tools_dir: PathBuf,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -80,8 +112,11 @@ impl ImportError {
     }
 }
 
+pub const IMPORTS_DIR: &str = ".imports";
+
 pub fn valid_tool_id(id: &str) -> bool {
-    !matches!(id, "" | "." | "..") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    !matches!(id, "" | "." | "..") && !id.trim_end_matches('.').eq_ignore_ascii_case(IMPORTS_DIR)
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {

@@ -66,7 +66,7 @@ def main(ctx):
 | 顶层字段 | 是否必填 | 类型与用途 |
 | --- | --- | --- |
 | `manifestVersion` | 是 | 整数 `1`，表示工具包格式版本。 |
-| `id` | 是 | 稳定的工具标识，也用于关联设置和持久数据。 |
+| `id` | 是 | 稳定的工具标识，也用于关联设置和持久数据。ToolDeck 将 `.imports` 保留给导入临时目录，不能用作工具 ID。 |
 | `name` | 是 | 工具显示名称，可以是文本或语言映射；映射缺少可用译文时显示工具 ID。 |
 | `version` | 是 | 工具自身的 SemVer 版本字符串，例如 `"1.2.0"`。 |
 | `description` | 否 | 工具名称下方的简短说明，支持多语言文本。 |
@@ -292,13 +292,13 @@ Python 和 Node.js 的操作及 hook 均接收以下上下文。Python 的 `para
 
 ### `ctx.paths.tool`
 
-工具包根目录，用于读取随包分发的资源。操作进程也以此为工作目录；不要依赖用户启动应用时的目录。
+工具包根目录，也是操作进程的工作目录。用户可以在**应用设置**中选择其父目录，请使用宿主提供的路径定位随包分发的资源。
 
 <a id="ctx-property-paths-data"></a>
 
 ### `ctx.paths.data`
 
-工具的持久数据目录位于 `tools/<id>/.tooldeck/data/`。ToolDeck 在执行操作或 hook 前创建该目录。Python 和 Node.js 通过 `ctx.paths.data` 访问，Bash 和 PowerShell 通过 `TOOLDECK_DATA_DIR` 访问。请使用宿主提供的路径保存会话、缓存和其他跨调用状态。用户指定的最终产物位置应从操作参数获取。
+工具的持久数据目录位于工具包根目录下的 `.tooldeck/data/`。ToolDeck 在执行操作或 hook 前创建该目录。Python 和 Node.js 通过 `ctx.paths.data` 访问，Bash 和 PowerShell 通过 `TOOLDECK_DATA_DIR` 访问。请使用宿主提供的路径保存会话、缓存和其他跨调用状态。用户指定的最终产物位置应从操作参数获取。
 
 升级、覆盖安装、降级和卸载环境都会保留运行数据。删除工具时，用户可以单独勾选删除运行数据。重新导入同一 ID 的工具后，保留的数据直接可用，与是否恢复工具设置无关。
 
