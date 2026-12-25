@@ -553,9 +553,42 @@ ToolDeck skips the following entries before reading the manifest on every import
 | Entry type | Ignored names |
 | --- | --- |
 | Files and directories | All names starting with a dot, including `.tooldeck/`, `.git/`, `.venv/`, `.env` and `.npmrc` |
-| Directories | `node_modules/`, `tests/`, `__pycache__/`, `__MACOSX/` |
+| Directories | `node_modules/`, `test/`, `tests/`, `__pycache__/`, `__MACOSX/` |
 | Files | `Thumbs.db`, `desktop.ini` |
 
-Keep entry scripts, icons, documentation and runtime assets outside ignored paths. Declare dependencies in the manifest. Exclude `.tooldeck/` and credential files before packaging to avoid distributing local settings, run data and logs. Import filtering leaves the original ZIP and retained local settings, run data and logs intact.
+Keep test scripts, fixtures and test-only helpers in the package root's `tests/` directory, for example `tests/test_extract.py` or `tests/convert.test.mjs`. Run `python -m unittest discover -s tests` or `node --test tests/*.test.mjs` from the tool root. Keep entry scripts, icons, documentation and runtime assets outside ignored paths. Declare dependencies in the manifest.
+
+### Custom import rules
+
+To exclude more files, place a UTF-8 `.tooldeckignore` next to `manifest.yaml` and include it in the ZIP. ToolDeck reads only this root rules file. Paths are relative to the directory containing `manifest.yaml`, even inside a top-level ZIP folder. The rules file itself is excluded from installation and the file list.
+
+Use `.gitignore` syntax with one pattern per line and `/` as the path separator. Custom patterns are case-sensitive. The last matching rule wins. A leading `/` anchors a path to the tool root. A trailing `/` matches directories only. Use `*` within one path segment and `**` across directories. A leading `!` can re-include an entry if its parent directories are included. Built-in exclusions always take precedence, even with `!test/`, `!tests/` or `!.tooldeck/`.
+
+~~~gitignore
+# Skip the root build directory and temporary files at any depth
+/build/
+*.tmp
+assets/**/draft-*.png
+
+# Keep the sample configuration
+config/*.json
+!config/example.json
+~~~
+
+### Import precedence
+
+1. **Built-in exclusions** take priority. If a referenced file is excluded by a system rule or missing from the ZIP, ToolDeck rejects the import and reports the path and reason. Use file paths relative to the tool root.
+2. **The root `manifest.yaml` and its direct references** are protected from custom exclusions, including rules that match a parent directory. This covers `icon`, `dependencies.file`, `dependencies.lockfile`, `actions.*.entry`, `hooks.*.entry` and every language variant of `docs[].path`.
+3. **`.tooldeckignore`** controls all other files. ToolDeck includes files by default.
+
+For example, `*.txt` keeps a declared `requirements.txt`. A `docs/` rule keeps each declared guide while excluding other files in that directory. Check that your patterns allow indirectly referenced resources such as modules loaded by scripts and images linked from Markdown.
+
+Import filtering leaves the original ZIP intact. Remove local settings, run data, logs and credentials before distributing the archive.
+
+### Imported files and integrity
+
+On each successful import ToolDeck writes `.tooldeck/package.json` in the tool directory. It records the tool version (`version`), UTC import time (`importedAt`) and a `files` map. Each key is a relative path with `/` separators. Each value is `sha256:` followed by 64 hexadecimal digits. Only imported files are listed. Upgrades, reinstalls and downgrades replace the list on success. Uninstalling dependencies keeps it. Deleting the tool removes it.
+
+Users can choose **Check integrity** from the tool's **…** menu. The check is manual and read-only. Store runtime state under `ctx.paths.data` to avoid modifying package files.
 
 Before distributing a ZIP, import it into ToolDeck, install the environment and run each action. Check a missing required input, both display languages and the saved output location. For updates, verify the upgrade flow and confirm that local data is preserved. The [application guide](user-guide.md) describes the import and upgrade flow.

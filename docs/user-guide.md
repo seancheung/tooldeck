@@ -23,6 +23,8 @@ Leave the Node.js and uv paths blank for automatic detection. If detection fails
 
 ## Import, uninstall or delete
 
+ToolDeck checks every file directly referenced by the manifest, including all translations of each guide. Custom import rules cannot exclude these files. If a file is missing or blocked by a built-in rule, ToolDeck reports the path and reason and leaves the installed tool untouched.
+
 | Operation | Effect |
 | --- | --- |
 | Upgrade, reinstall or downgrade a tool package | After confirmation, ToolDeck replaces the tool files and keeps settings, persistent data and logs. Changes to the runtime or dependencies may require reinstalling the environment. |
@@ -30,6 +32,12 @@ Leave the Node.js and uv paths blank for automatic detection. If detection fails
 | Delete | Removes the tool's scripts and environment. Select **Tool settings**, **Run data** (sessions, history and caches) or **Run logs for this tool** to delete them too. All three are kept by default. Files saved to user-selected locations are unaffected. |
 
 If you kept the tool's settings, **Restore previous settings** is checked by default when you reimport a tool with the same ID. Uncheck it to use defaults and discard the saved settings after a successful import. If you cancel or the import fails, the settings stay intact. The tool automatically reuses retained run data. The settings choice does not affect run data or logs.
+
+## Check tool integrity
+
+When the tool is idle, open **…** in the upper right and choose **Check integrity**. You can do this before installing dependencies. ToolDeck compares file paths and SHA-256 hashes with the last successful import. It lists modified, missing and unreadable files. Additional files appear separately and do not affect the result. Settings, run data, logs and dependency environments are excluded.
+
+This read-only check runs only when you select it. It never repairs or restores files. The file list is stored locally, so a match cannot establish who published the tool or whether it is trustworthy.
 
 ## Find outputs and logs
 
@@ -39,6 +47,7 @@ Each tool has a directory under `tools/<id>/` in the **Application data director
 | --- | --- |
 | `.tooldeck/data/` | Persistent run data, including sessions, history and caches |
 | `.tooldeck/settings.json` | Saved tool settings |
+| `.tooldeck/package.json` | Tool version, import time, relative file paths and SHA-256 hashes |
 | `.tooldeck/logs/` | Tool run logs |
 
 Retained items stay in place when you delete the tool. Changing the application data directory switches libraries and leaves existing files in place. To return to a library, select its directory again.

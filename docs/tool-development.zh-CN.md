@@ -553,9 +553,42 @@ docs:
 | 类型 | 忽略规则 |
 | --- | --- |
 | 文件和目录 | 所有名称以点号开头的条目，包括 `.tooldeck/`、`.git/`、`.venv/`、`.env` 和 `.npmrc` |
-| 目录 | `node_modules/`、`tests/`、`__pycache__/`、`__MACOSX/` |
+| 目录 | `node_modules/`、`test/`、`tests/`、`__pycache__/`、`__MACOSX/` |
 | 文件 | `Thumbs.db`、`desktop.ini` |
 
-请勿将入口脚本、图标、文档或运行所需资源放在被忽略的路径中。请在清单中声明依赖。打包前主动排除 `.tooldeck/` 和密钥文件，避免将本地设置、运行数据和日志随 ZIP 分发。导入过滤不会修改原始 ZIP，也不会用包内文件覆盖本地保留的设置、运行数据和日志。
+将测试脚本、测试数据和仅用于测试的辅助文件统一放在工具根目录的 `tests/` 中，例如 `tests/test_extract.py` 或 `tests/convert.test.mjs`。在工具根目录运行 `python -m unittest discover -s tests` 或 `node --test tests/*.test.mjs`。入口脚本、图标、文档和运行资源应放在导入范围内。请在清单中声明依赖。
+
+### 自定义导入规则
+
+需要排除其他文件时，在 `manifest.yaml` 同级创建 UTF-8 编码的 `.tooldeckignore`，打包时将它放入 ZIP。ToolDeck 只读取工具根目录的这份规则文件，即使 ZIP 外面有一层目录，匹配路径仍相对于 `manifest.yaml` 所在目录。规则文件本身不会安装或记入文件清单。
+
+使用 `.gitignore` 语法，每行一条规则，使用 `/` 分隔路径。自定义规则区分大小写，后面的匹配规则优先。开头的 `/` 锚定工具根目录，末尾的 `/` 只匹配目录。`*` 匹配单层名称，`**` 可以跨目录。`!` 可重新包含已排除的路径，但父目录也必须允许导入。系统默认规则始终优先，`!test/`、`!tests/` 或 `!.tooldeck/` 都无法取消系统排除。
+
+~~~gitignore
+# 忽略根目录的构建产物和任意层级的临时文件
+/build/
+*.tmp
+assets/**/draft-*.png
+
+# 保留示例配置
+config/*.json
+!config/example.json
+~~~
+
+### 导入优先级
+
+1. **系统排除规则**优先级最高。如果清单引用的路径命中系统排除规则，或 ZIP 中缺少引用的文件，ToolDeck 会拒绝导入，提示文件路径和原因。请使用工具根目录内的相对文件路径。
+2. **根目录的 `manifest.yaml` 和直接引用的文件**始终保留，包括 `icon`、`dependencies.file`、`dependencies.lockfile`、`actions.*.entry`、`hooks.*.entry` 和所有语言版本的 `docs[].path`。即使自定义规则排除了整个父目录，ToolDeck 也会导入这些文件。
+3. **`.tooldeckignore`** 决定其余文件的取舍。默认导入没有命中排除规则的文件。
+
+例如，`*.txt` 不会排除已声明的 `requirements.txt`。`docs/` 会保留清单中列出的每份指南，跳过该目录中的其他文件。脚本间接加载的模块、文档引用的图片等资源需要自行确保未被排除。
+
+导入过滤不会修改原始 ZIP。打包前请移除本机设置、运行数据、日志和密钥，避免随 ZIP 分发。
+
+### 导入文件清单与完整性
+
+每次成功导入后，ToolDeck 在工具目录的 `.tooldeck/package.json` 中记录工具版本 `version`、UTC 导入时间 `importedAt` 和 `files`。其中 `files` 以使用 `/` 分隔的相对文件路径为键，值为 `sha256:` 加 64 位十六进制摘要。记录只包含实际导入的文件。升级、覆盖或降级成功后更新清单，卸载依赖时保留，删除工具时移除。
+
+用户可在工具右上角的 **…** 菜单中手动选择**完整性检查**。检查只报告结果，不会自动运行或恢复文件。请将运行时状态写入 `ctx.paths.data`，避免修改包内文件。
 
 发布前，将 ZIP 导入 ToolDeck，安装环境并逐个运行操作。验证遗漏必填项时的提示、两种显示语言和实际产物位置。发布更新时，验证升级流程并确认本地数据得到保留。[应用使用说明](user-guide.zh-CN.md)介绍了导入和升级的具体步骤。

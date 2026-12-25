@@ -74,15 +74,6 @@ pub fn list(config: &Config) -> Result<Vec<Tool>> {
     app_log::info(config, "catalog", format!("Loaded tools count={} duration={}ms", tools.len(), started.elapsed().as_millis()));
     Ok(tools)
 }
-fn copy_dir(source: &Path, dest: &Path) -> Result<()> {
-    fs::create_dir_all(dest).map_err(error)?;
-    for item in fs::read_dir(source).map_err(error)? {
-        let item = item.map_err(error)?;
-        if item.file_type().map_err(error)?.is_dir() { copy_dir(&item.path(), &dest.join(item.file_name()))?; }
-        else { fs::copy(item.path(), dest.join(item.file_name())).map_err(error)?; }
-    }
-    Ok(())
-}
 fn unchanged_dependencies(old_dir: &Path, new_dir: &Path, old: &Manifest, new: &Manifest) -> Result<bool> {
     if old.runtime.kind != new.runtime.kind || old.runtime.version != new.runtime.version || old.runtime.source != new.runtime.source { return Ok(false); }
     if old.dependencies.is_none() && new.dependencies.is_none() {
@@ -174,25 +165,6 @@ pub struct ImportResult {
 }
 pub type ImportResponse = std::result::Result<ImportResult, ImportError>;
 
-// Filter before extraction so ignored manifests, settings and dependencies cannot
-// affect package discovery, validation or the upgrade comparison.
-fn ignored_package_entry(path: &Path, is_dir: bool) -> bool {
-    let mut parts = path.components().peekable();
-    while let Some(part) = parts.next() {
-        let std::path::Component::Normal(name) = part else { continue; };
-        let name = name.to_string_lossy();
-        if name.starts_with('.') { return true; }
-        let directory = is_dir || parts.peek().is_some();
-        let excluded: &[&str] = if directory {
-            &["node_modules", "tests", "__pycache__", "__MACOSX"]
-        } else {
-            &["Thumbs.db", "desktop.ini"]
-        };
-        if excluded.iter().any(|item| name.eq_ignore_ascii_case(item)) { return true; }
-    }
-    false
-}
-
 pub fn import_zip(config: &Config, file: &str) -> ImportResponse {
     import_zip_confirmed(config, file, None)
 }
@@ -202,27 +174,12 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
     let mut phase = "extract";
     let outcome = (|| -> ImportResponse {
         let input = fs::File::open(file).inspect_err(|e| app_log::io_failure(config, "Open tool package", e)).map_err(error)?;
-        let mut zip = zip::ZipArchive::new(input).map_err(error)?;
-        for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).map_err(error)?;
-            let relative = entry.enclosed_name().ok_or("Invalid ZIP entry path")?;
-            if relative.components().any(|c| c == std::path::Component::ParentDir) {
-                return Err("Invalid ZIP entry path".into());
-            }
-            if ignored_package_entry(&relative, entry.is_dir()) { continue; }
-            let dest = stage.join(relative);
-            if entry.is_dir() { fs::create_dir_all(&dest).map_err(error)?; }
-            else { fs::create_dir_all(dest.parent().unwrap()).map_err(error)?; let mut output = fs::File::create(dest).map_err(error)?; io::copy(&mut entry, &mut output).map_err(error)?; }
-        }
+        let prepared = stage.join(".prepared-tool");
+        let (manifest, files) = crate::package::extract(input, &prepared, &config.locale)?;
         phase = "manifest";
-        let source = if stage.join("manifest.yaml").is_file() { stage.clone() } else {
-            let candidates: Vec<_> = fs::read_dir(&stage).map_err(error)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("manifest.yaml").is_file()).collect();
-            if candidates.len() != 1 { return Err("Expected manifest.yaml at the ZIP root or in a single top-level folder".into()); }
-            candidates[0].clone()
-        };
-        let manifest = read_import_manifest(&source, &config.locale)?;
+        validate_manifest_entries(&prepared, &manifest)?;
         phase = "check";
-        let manifest_hash = format!("{:x}", Sha256::digest(fs::read(source.join("manifest.yaml")).map_err(error)?));
+        let manifest_hash = format!("{:x}", Sha256::digest(fs::read(prepared.join("manifest.yaml")).map_err(error)?));
         let dest = checked_tool_dir(config, &manifest.id)?;
         let (previous_version, version_change, preserve_dependencies) = if dest.join("manifest.yaml").try_exists().map_err(error)? {
             let current = read_manifest(&dest)?;
@@ -234,7 +191,7 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
                 Ordering::Less if config.allow_overwrite_install => VersionChange::Downgrade,
                 _ => return Err(format!("Cannot import v{1} over v{0}. Choose a higher version or enable “Allow reinstalls and downgrades” in App settings.", current.version, manifest.version).into()),
             };
-            let preserve = unchanged_dependencies(&dest, &source, &current, &manifest)?;
+            let preserve = unchanged_dependencies(&dest, &prepared, &current, &manifest)?;
             (Some(current.version), Some(change), preserve)
         } else {
             check_retained_files(&dest)?;
@@ -255,15 +212,9 @@ pub fn import_zip_confirmed(config: &Config, file: &str, confirmation: Option<&I
             return Ok(ImportResult { id: manifest.id.clone(), name: manifest.name.clone(), version: manifest.version.clone(), previous_version, version_change, needs_confirmation: true, restore_settings: can_restore.then_some(true), manifest, manifest_hash });
         }
 
-        // Prepare the complete replacement before touching the existing tool.
+        // Capture only the package contents before moving any local state into place.
         phase = "prepare";
-        let prepared = stage.join(".prepared-tool");
-        if source == stage {
-            // Keep the destination outside the source tree during recursive copy.
-            let temporary = Path::new(&config.data_dir).join(".imports").join(format!("prepared-{}", uuid::Uuid::new_v4()));
-            if let Err(e) = copy_dir(&source, &temporary) { let _ = fs::remove_dir_all(&temporary); return Err(e.into()); }
-            fs::rename(temporary, &prepared).map_err(error)?;
-        } else { copy_dir(&source, &prepared)?; }
+        crate::package::record(&prepared, &manifest.version, files)?;
         let restore_settings = confirmation.and_then(|c| c.restore_settings);
         let keep_settings = has_settings && restore_settings != Some(false);
         let retained = [

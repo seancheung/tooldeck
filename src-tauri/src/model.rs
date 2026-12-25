@@ -83,15 +83,18 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     read_manifest_for(dir, "en")
 }
 pub fn read_manifest_for(dir: &Path, locale: &str) -> Result<Manifest> {
-    read_import_manifest(dir, locale).map_err(|err| match err {
+    let text = fs::read_to_string(dir.join("manifest.yaml")).map_err(error)?;
+    let raw: Value = serde_yaml::from_str(&text).map_err(error)?;
+    let m = parse_import_manifest(raw, locale).map_err(|err| match err {
         ImportError::Message(message) => message,
         ImportError::IncompatibleHostApi { required, current, .. } =>
             format!("This tool requires host API {required}. Current host API: {current}."),
-    })
+    })?;
+    validate_manifest_entries(dir, &m)?;
+    Ok(m)
 }
-pub fn read_import_manifest(dir: &Path, locale: &str) -> std::result::Result<Manifest, ImportError> {
-    let text = fs::read_to_string(dir.join("manifest.yaml")).map_err(error)?;
-    let raw: Value = serde_yaml::from_str(&text).map_err(error)?;
+
+pub fn parse_import_manifest(raw: Value, locale: &str) -> std::result::Result<Manifest, ImportError> {
     let m: Manifest = serde_json::from_value(crate::locale::localize_manifest(raw, locale)?).map_err(error)?;
     if m.manifest_version != 1 { return Err("Only manifestVersion 1 is supported".into()); }
     let _: node_semver::Version = m.version.parse().map_err(|e| format!("Invalid tool version: {e}"))?;
@@ -104,11 +107,10 @@ pub fn read_import_manifest(dir: &Path, locale: &str) -> std::result::Result<Man
             name: m.name, version: m.version, required: m.host_api, current: HOST_API_VERSION,
         });
     }
-    validate_manifest_entries(dir, &m)?;
     Ok(m)
 }
 
-fn validate_manifest_entries(dir: &Path, m: &Manifest) -> Result<()> {
+pub fn validate_manifest_entries(dir: &Path, m: &Manifest) -> Result<()> {
     if let Some(platforms) = &m.platforms {
         if platforms.is_empty() { return Err("platforms cannot be empty".into()); }
         for p in platforms { if p.arch.as_ref().is_some_and(|v| v.is_empty()) { return Err("arch cannot be empty".into()); } }

@@ -221,6 +221,28 @@ test('incompatible imports show both Host API versions without an import action'
   }
 });
 
+test('manual integrity results separate added files from failed checks and offer only dismissal', () => {
+  const { IntegrityDialog } = loadComponent('src/IntegrityDialog.tsx', {
+    './i18n': i18n,
+    '@phosphor-icons/react': { CheckCircleIcon: () => null, WarningCircleIcon: () => null, CircleNotchIcon: () => null },
+    './components/ui/dialog': ({title, description, children, footer}) =>
+      React.createElement('div', null, title, description, children, footer),
+  });
+  const render = (locale, data) => renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, {value:locale},
+    React.createElement(IntegrityDialog, {check:{name:'Demo', ...data}, close() {}})));
+  const report = {total:5, modified:[], missing:[], unreadable:[], added:['extra.json']};
+  assert.match(render('en', {}), /Checking imported files/);
+  assert.match(render('en', {error:'No record'}), /No record/);
+  const clean = render('en', {report});
+  assert.ok(clean.includes('All 5 imported files match.') && clean.includes('extra.json'));
+  const html = render('zh-CN', {report:{...report, modified:['src/a.py'], missing:['b.txt'], unreadable:['c.js']}});
+  for (const part of ['完整性检查','其中 3 个未通过校验','已修改','缺失','无法读取','新增文件','src/a.py','b.txt','c.js','extra.json']) {
+    assert.ok(html.includes(part), part);
+  }
+  assert.equal(html.match(/<button\b/g)?.length, 1);
+  assert.ok(html.includes('知道了'));
+});
+
 test('native diagnostics preserve argument order and literal argument text', () => {
   const catalog = JSON.parse(fs.readFileSync('src/locales/native.zh-CN.json', 'utf8'));
   const { nativeMessage } = loadComponent('src/nativeMessages.ts', { './locales/native.zh-CN.json': catalog });

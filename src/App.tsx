@@ -16,6 +16,7 @@ import { LocaleContext, translate, useTranslator } from './i18n';
 import remarkExplicitLinks from './remarkExplicitLinks';
 import { HostApiDialog, ImportDialog, isHostApiMismatch, type HostApiMismatch, type ImportResult } from './ImportDialog';
 import { DeleteToolDialog, type DeleteOptions } from './DeleteToolDialog';
+import { IntegrityDialog, type IntegrityCheck, type IntegrityReport } from './IntegrityDialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { SplitWorkspace } from './SplitWorkspace';
 import { ToolIcon } from './ToolIcon';
@@ -97,6 +98,7 @@ export default function App() {
   const importLock = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Tool>();
+  const [integrity, setIntegrity] = useState<IntegrityCheck>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [config, setConfig] = useState<Config>();
   const locale = config?.locale ?? (/^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en');
@@ -250,6 +252,16 @@ export default function App() {
       setRuns(current=>({...current,[runScope]:{...current[runScope],status,ended:completion.receivedAt,message:text,events:appendOutputEvent(current[runScope].events,completion)}}));
     } finally { await refresh(); }
   }
+  async function checkIntegrity(target: Tool) {
+    const { id, name } = target.manifest;
+    setIntegrity({name});
+    try {
+      const report = await invoke<IntegrityReport>('check_tool_integrity', {id});
+      setIntegrity({name, report});
+    } catch (e) {
+      setIntegrity({name, error:nativeMessage(locale, String(e))});
+    }
+  }
   async function clearToolLogs(target: Tool) {
     const { id, name } = target.manifest;
     if (!await confirm(tr("Clear the run log files for “{name}” only?", { name }), {
@@ -297,6 +309,7 @@ export default function App() {
       <div className="sidebar-footer"><Button title={tr("Import tool")} aria-label={tr("Import tool")} onClick={importZip} disabled={importing || !!pendingImport}>{importing?<CircleNotchIcon className="spin" size={22}/>:<PlusIcon size={22}/>}<span>{tr("Import tool")}</span></Button><Button title={tr("App settings")} aria-label={tr("App settings")} onClick={()=>setSettingsOpen(true)}><GearSixIcon size={22}/><span>{tr("App settings")}</span></Button></div>
     </aside>
     {deleteTarget && <DeleteToolDialog tool={deleteTarget} busy={deleting} close={()=>setDeleteTarget(undefined)} submit={deleteTool}/>}
+    {integrity && <IntegrityDialog check={integrity} close={()=>setIntegrity(undefined)}/>}
     {pendingImport && (isHostApiMismatch(pendingImport)
       ? <HostApiDialog details={pendingImport} close={cancelImport}/>
       : <ImportDialog details={pendingImport.details} busy={importing} close={cancelImport} submit={confirmImport}/>)}
@@ -304,6 +317,7 @@ export default function App() {
       {!tool?<div className="empty-library"><CubeIcon size={64} weight="duotone"/><h1>{loading?tr("Loading…"):tr("No tools")}</h1><Button variant="primary" className="primary" onClick={importZip}><PlusIcon size={20}/>{tr("Import tool")}</Button></div>:<>
         <header className="tool-header"><div className="tool-heading"><ToolIcon key={iconRevisions[tool.manifest.id]} tool={tool} size={42}/><div className="tool-title-content"><h1>{tool.manifest.name}</h1>{tool.manifest.description&&<p className="tool-description">{tool.manifest.description}</p>}<div className="tool-metadata"><span className="text-xs text-content-300">v{tool.manifest.version}</span><Badge variant="secondary">{runtimeLabel[tool.manifest.runtime.kind]}</Badge>{needsInstall&&<Badge variant={tool.installed?"success":"warning"}>{tool.installed?tr("Installed"):tr("Not installed")}</Badge>}{!tool.compatible&&<Badge variant="warning">{tr("Unsupported platform")}</Badge>}</div></div></div><div className="header-actions"><Button className={`icon-button ${favorites.includes(selected)?'favorited':''}`} aria-label={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} title={tr("Add to favorites")} onClick={()=>setFavorites(f=>f.includes(selected)?f.filter(id=>id!==selected):[...f,selected])}><StarIcon weight={favorites.includes(selected)?'fill':'regular'} size={21}/></Button><Button variant="secondary" className="secondary" disabled={busy||!tool.compatible||!needsInstall||tool.installed} onClick={()=>execute('install')}><DownloadSimpleIcon size={17}/>{tr("Install")}</Button>
           <Dropdown key={selected} align="end" items={[
+            { key: 'integrity', label: tr("Check integrity"), icon: <CheckCircleIcon/>, disabled: busy || hooks.pendingCount > 0 || !!integrity, onSelect: () => checkIntegrity(tool) },
             { key: 'uninstall', label: tr("Uninstall"), icon: <MinusCircleIcon/>, disabled: busy || !needsInstall || !tool.installed, onSelect: () => execute('uninstall') },
             { key: 'clearLogs', label: tr("Clear logs"), icon: <BroomIcon/>, disabled: busy || hooks.pendingCount > 0, onSelect: () => clearToolLogs(tool) },
             { type: 'separator' },

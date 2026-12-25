@@ -107,20 +107,35 @@ fn package_filters_apply_before_discovery_and_on_every_replacement() {
             "pkg/.tooldeck/settings.json", "pkg/.tooldeck/data/sessions/state.json", "pkg/.tooldeck/logs/2026-01-01.log", "pkg/.git/config",
             "pkg/.venv/python", "pkg/.env", "pkg/node_modules/x/index.js", "pkg/Tests/test.js",
             "pkg/lib/.config", "pkg/lib/.hidden/key", "pkg/lib/__pycache__/x.pyc", "pkg/lib/TESTS/test.py",
-            "pkg/Thumbs.db", "pkg/lib/desktop.ini", "pkg/lib/tests.js", "pkg/lib/file.name.txt"] {
+            "pkg/Thumbs.db", "pkg/lib/desktop.ini", "pkg/lib/tests.js", "pkg/lib/file.name.txt",
+            "pkg/.tooldeck/package.json", "pkg/test/x.js", "pkg/cache/data", "pkg/tmp/a.js",
+            "pkg/lib/tmp/a.js", "pkg/a.tmp", "pkg/assets/a/b/part1.dat", "pkg/assets/part2.dat",
+            "pkg/lib/keep.tmp", "pkg/cache/keep.tmp", "pkg/#literal", "pkg/lib/.tooldeckignore"] {
             zip.start_file(name, options).unwrap();
             zip.write_all(b"sample").unwrap();
         }
         zip.add_directory("pkg/lib/node_modules/", options).unwrap();
+        zip.start_file("pkg/.tooldeckignore", options).unwrap();
+        zip.write_all(b"# filters\r\n/tmp/\r\ncache/\n*.tmp\n!lib/keep.tmp\n!cache/keep.tmp\nassets/**/part?.dat\n\\#literal\n!test/\n!tests/\n!**/TESTS/\n!.tooldeck/\n!.tooldeck/package.json\n!node_modules/\n!.env\n!.tooldeckignore\n").unwrap();
         zip.finish().unwrap();
         let preview = storage::import_zip(&config, path).unwrap();
         assert_eq!(preview.version_change, change);
         storage::import_zip_confirmed(&config, path, Some(&preview)).unwrap();
         for ignored in [".tooldeck/logs", ".git", ".venv", ".env", "node_modules", "Tests",
-            "lib/.config", "lib/.hidden", "lib/__pycache__", "lib/TESTS", "lib/node_modules", "Thumbs.db", "lib/desktop.ini"] {
+            "lib/.config", "lib/.hidden", "lib/__pycache__", "lib/TESTS", "lib/node_modules", "Thumbs.db", "lib/desktop.ini",
+            "test", "tmp", "a.tmp", "assets", "cache", ".tooldeckignore", "lib/.tooldeckignore", "#literal"] {
             assert!(!dir.join(ignored).exists(), "imported {ignored}");
         }
         assert!(dir.join("lib/tests.js").is_file() && dir.join("lib/file.name.txt").is_file());
+        assert!(dir.join("lib/tmp/a.js").is_file() && dir.join("lib/keep.tmp").is_file());
+        let inventory = read_json(&dir.join(".tooldeck/package.json"));
+        assert_eq!(inventory["version"], version);
+        assert!(inventory["importedAt"].as_str().unwrap().parse::<chrono::DateTime<chrono::Utc>>().is_ok());
+        let files = inventory["files"].as_object().unwrap();
+        assert_eq!(files["lib/keep.tmp"], format!("sha256:{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"sample")));
+        assert!(!files.contains_key("a.tmp") && !files.keys().any(|k| k.starts_with('.')));
+        let report = crate::package::check(&dir).unwrap();
+        assert!(report.added.is_empty() && report.missing.is_empty() && report.modified.is_empty());
         let settings = dir.join(".tooldeck/settings.json");
         let session = dir.join(".tooldeck/data/sessions/state.json");
         if change.is_none() {
@@ -134,6 +149,149 @@ fn package_filters_apply_before_discovery_and_on_every_replacement() {
         }
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn integrity_is_manual_read_only_and_independent_of_the_environment() {
+    let (config, id) = fixture("node-example");
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let file = dir.join(".tooldeck/package.json");
+    let original = fs::read(&file).unwrap();
+    let inventory = read_json(&file);
+    let total = inventory["files"].as_object().unwrap().len();
+    assert!(total > 2);
+    for name in [".tooldeck/settings.json", ".tooldeck/logs/2026-12-01.log", ".tooldeck/data/user.json",
+                 ".venv/env.json", "node_modules/a/index.js", "lib/__pycache__/x.pyc"] {
+        write_json(&dir.join(name), &json!({})).unwrap();
+    }
+    let report = crate::package::check(&dir).unwrap();
+    assert_eq!(report.total, total);
+    assert!(report.modified.is_empty() && report.missing.is_empty() && report.unreadable.is_empty() && report.added.is_empty());
+    storage::uninstall(&config, &id).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), original);
+    fs::write(dir.join("preview.mjs"), "edited").unwrap();
+    fs::remove_file(dir.join("README.md")).unwrap();
+    fs::write(dir.join("lib/extra.txt"), "extra").unwrap();
+    let report = crate::package::check(&dir).unwrap();
+    assert_eq!(report.modified, ["preview.mjs"]);
+    assert_eq!(report.missing, ["README.md"]);
+    assert_eq!(report.added, ["lib/extra.txt"]);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(fs::read_to_string(dir.join("preview.mjs")).unwrap(), "edited");
+    assert!(!dir.join("README.md").exists());
+    assert_eq!(fs::read_to_string(dir.join("lib/extra.txt")).unwrap(), "extra");
+    let mut invalid = inventory;
+    invalid["files"]["../outside"] = invalid["files"]["manifest.yaml"].clone();
+    write_json(&file, &invalid).unwrap();
+    assert!(crate::package::check(&dir).is_err());
+    fs::remove_file(&file).unwrap();
+    assert!(crate::package::check(&dir).is_err());
+    assert!(!file.exists());
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[test]
+fn ignore_rules_at_zip_root_keep_the_manifest_and_declared_entries() {
+    let (mut config, id) = fixture("node-example");
+    config.allow_overwrite_install = true;
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let file = dir.join(".tooldeck/package.json");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/node-example");
+    let archive = Path::new(&config.data_dir).join("root.zip");
+    let path = archive.to_str().unwrap();
+    for pattern in ["preview.mjs", "manifest.yaml", "*.yaml"] {
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(".tooldeckignore", options).unwrap();
+        zip.write_all(pattern.as_bytes()).unwrap();
+        zip.write_all(b"\n/unused/\n").unwrap();
+        zip.start_file("nested/manifest.yaml", options).unwrap();
+        zip.write_all(b"nested").unwrap();
+        zip.start_file("optional.yaml", options).unwrap();
+        zip.write_all(b"extra").unwrap();
+        zip.start_file("unused/secret.txt", options).unwrap();
+        zip.write_all(b"ignore").unwrap();
+        for item in fs::read_dir(&source).unwrap().flatten().filter(|entry| entry.path().is_file()) {
+            zip.start_file(item.file_name().to_string_lossy(), options).unwrap();
+            zip.write_all(&fs::read(item.path()).unwrap()).unwrap();
+        }
+        zip.finish().unwrap();
+        let preview = storage::import_zip(&config, path).unwrap();
+        storage::import_zip_confirmed(&config, path, Some(&preview)).unwrap();
+        assert!(dir.join("manifest.yaml").is_file());
+        assert!(dir.join("preview.mjs").is_file());
+        assert_eq!(dir.join("nested/manifest.yaml").exists(), pattern == "preview.mjs");
+        assert_eq!(dir.join("optional.yaml").exists(), pattern != "*.yaml");
+        assert!(!dir.join("unused").exists() && !dir.join(".tooldeckignore").exists());
+        assert!(read_json(&file)["files"]["manifest.yaml"].is_string());
+        assert!(read_json(&file)["files"].get("unused/secret.txt").is_none());
+    }
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[test]
+fn manifest_references_override_custom_filters_but_not_system_exclusions() {
+    let (mut config, id) = fixture("node-example");
+    config.allow_overwrite_install = true;
+    config.locale = "zh-CN".into();
+    let dir = storage::tool_dir(&config, &id).unwrap();
+    let archive = Path::new(&config.data_dir).join("protected.zip");
+    let path = archive.to_str().unwrap();
+    let manifest = json!({
+        "manifestVersion":1, "id":id, "name":"Demo", "version":"2.0.0", "hostApi":"^1.0.0",
+        "icon":"assets/logo.png",
+        "runtime":{"kind":"nodejs", "version":">=22", "source":"system"},
+        "dependencies":{"manager":"npm", "file":"package.json", "lockfile":"package-lock.json"},
+        "actions":{"run":{"name":"Run", "entry":"./src/main.mjs"}},
+        "hooks":{"open":{"event":"actionOpen", "entry":"src/open.mjs"}},
+        "docs":[{"id":"help","title":"Help","locale":"en","path":"docs/README.md"},
+                {"id":"help","title":"帮助","locale":"zh-CN","path":"docs/中文.md"}]
+    });
+    let required = ["assets/logo.png", "package.json", "package-lock.json", "src/main.mjs",
+                    "src/open.mjs", "docs/README.md", "docs/中文.md"];
+    let pack = |m: &Value, omit: &str| {
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for name in required.into_iter().chain(["src/extra.mjs", "docs/draft.md", "tests/logo.png", ".env"]) {
+            if name == omit { continue; }
+            zip.start_file(format!("pkg/{name}"), options).unwrap();
+            zip.write_all(b"{}").unwrap();
+        }
+        zip.start_file("pkg/.tooldeckignore", options).unwrap();
+        zip.write_all(b"*\n!tests/\n!tests/logo.png\n!.env\n").unwrap();
+        zip.start_file("pkg/manifest.yaml", options).unwrap();
+        zip.write_all(serde_yaml::to_string(m).unwrap().as_bytes()).unwrap();
+        zip.finish().unwrap();
+    };
+    pack(&manifest, "");
+    let preview = storage::import_zip(&config, path).unwrap();
+    assert_eq!(preview.manifest.docs[0].path, "docs/中文.md");
+    storage::import_zip_confirmed(&config, path, Some(&preview)).unwrap();
+    let inventory = dir.join(".tooldeck/package.json");
+    let original = fs::read(&inventory).unwrap();
+    let record = read_json(&inventory);
+    assert_eq!(record["files"].as_object().unwrap().len(), required.len() + 1);
+    for name in required {
+        assert!(dir.join(name).is_file() && record["files"][name].is_string(), "{name}");
+    }
+    for name in ["src/extra.mjs", "docs/draft.md", "tests/logo.png", ".env", ".tooldeckignore"] {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
+    assert_eq!(read_manifest_for(&dir, "en").unwrap().docs[0].path, "docs/README.md");
+    for name in required {
+        pack(&manifest, name);
+        let err = storage::import_zip(&config, path).err().unwrap();
+        assert_eq!(serde_json::to_value(err).unwrap(), format!("File referenced by manifest.yaml is missing from the ZIP: {name}"));
+    }
+    for name in ["tests/logo.png", ".env", "src/Node_Modules/lib.js", ".tooldeckignore"] {
+        let mut blocked = manifest.clone();
+        blocked["icon"] = json!(name);
+        pack(&blocked, "");
+        let err = storage::import_zip_confirmed(&config, path, Some(&preview)).err().unwrap();
+        assert_eq!(serde_json::to_value(err).unwrap(), format!("File referenced by manifest.yaml is excluded by system rules: {name}"));
+    }
+    assert_eq!(fs::read(&inventory).unwrap(), original);
+    fs::remove_dir_all(config.data_dir).unwrap();
 }
 
 #[test]
@@ -151,6 +309,7 @@ fn reimport_can_restore_or_discard_settings_in_place() {
         assert_eq!(dir.exists(), restore.is_some());
         assert!(!dir.join("node_modules").exists());
         assert!(!dir.join(".tooldeck/installed.json").exists());
+        assert!(!dir.join(".tooldeck/package.json").exists());
         let archive = root.join("tool.zip");
         let path = archive.to_str().unwrap();
         let mut preview = storage::import_zip(&config, path).unwrap();

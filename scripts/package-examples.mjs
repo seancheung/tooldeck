@@ -9,8 +9,9 @@ for (const name of fs.readdirSync(root)) {
   const entries = {};
   function add(dir, prefix = '') {
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
-      const excluded = item.isDirectory() ? ['node_modules', 'tests', '__pycache__', '__macosx'] : ['thumbs.db', 'desktop.ini'];
-      if (item.name.startsWith('.') || excluded.includes(item.name.toLowerCase())) continue;
+      const excluded = item.isDirectory() ? ['node_modules', 'test', 'tests', '__pycache__', '__macosx'] : ['thumbs.db', 'desktop.ini'];
+      const importRules = !prefix && item.isFile() && item.name === '.tooldeckignore';
+      if ((!importRules && item.name.startsWith('.')) || excluded.includes(item.name.toLowerCase())) continue;
       const relative = prefix + item.name;
       if (item.isDirectory()) add(path.join(dir, item.name), relative + '/');
       else entries[relative] = fs.readFileSync(path.join(dir, item.name));
