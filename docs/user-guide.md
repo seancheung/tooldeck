@@ -17,13 +17,32 @@ Search the sidebar by name, tool ID or runtime. The star in the tool header adds
 
 Deleting a tool removes it from Favorites immediately. After a successful refresh, including at startup or when you switch libraries, ToolDeck also removes favorites whose IDs are missing from the current library. Tools listed with a load error stay in Favorites.
 
+Select a tool and choose **… → Open directory** in the upper right to open its folder in the system file manager. This also works before installing dependencies and when the tool fails to load.
+
 ## Application settings
 
 Open **App settings** from the sidebar. The lower left shows the current ToolDeck and Host API versions. Each tool’s **Information** tab lists its supported Host API range. The initial display language follows the system language when supported and otherwise defaults to English. Select English or Simplified Chinese and save to switch. A tool can supply translated field labels, documentation and script output.
 
-Leave the Node.js and uv paths blank for automatic detection. If detection fails, select the executable or use **Detect again** after installing it. For Python tools, also check that a local interpreter satisfies the version range in **Information**. Bash and PowerShell must be available on the system path (`bash` or `pwsh`).
+Use **General** for language, tools directory and import settings. **Runtimes** shows the paths detected for Node.js, uv, PowerShell and Bash. Leave the Node.js and uv paths blank for automatic detection, select an executable manually or use **Detect again** after installing it. Python tools also need a local interpreter that satisfies the version range in **Information**. Bash and PowerShell must be available on `PATH` as `bash` or `pwsh`.
 
 **Allow reinstalls and downgrades** is off by default. When a ZIP has the same tool ID as an existing tool, ToolDeck normally accepts only a newer version. To import the same version or an older one, enable **Allow reinstalls and downgrades** in **App settings** and save. Import the ZIP and review both versions before confirming.
+
+### Set environment variables for all tools
+
+In **App settings → Environment variables**, enter or paste one `NAME=value` pair per line. For example, the following settings limit concurrent uv downloads, increase retries and extend the timeout.
+
+```text
+UV_CONCURRENT_DOWNLOADS=2
+UV_HTTP_RETRIES=5
+UV_HTTP_TIMEOUT=300
+```
+
+Select **Save** to apply these values to future dependency installations (including uv and npm), hooks and actions for every tool. No restart is needed. Values override inherited variables in tool processes and leave your system environment unchanged. Delete a line and save to remove the override. Use `NAME=` to set an empty value.
+
+- Use letters A–Z or a–z, digits and underscores. Start with a letter or underscore. The `TOOLDECK_` prefix is reserved. Names are case-insensitive on Windows.
+- Everything after the first equals sign is literal, including spaces and other equals signs. Omit quotes, `$env:`, `export` and references to other variables.
+- A custom `PATH` replaces the inherited search path. Python tools still search their virtual environment first, and npm searches the selected Node.js directory first. ToolDeck sets `VIRTUAL_ENV` and removes `PYTHONHOME` and `PYTHONPATH` for Python tools.
+- **All tools can read these values.** ToolDeck stores them in plain text in the app's `config.json`. Keep passwords and keys out of this list.
 
 ### Choose the tools directory
 

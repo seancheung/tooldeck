@@ -36,6 +36,54 @@ fn application_log(config: &Config) -> String {
 }
 
 #[test]
+fn application_environment_persists_and_rejects_invalid_changes_without_losing_settings() {
+    let (config, _) = fixture("node-example");
+    let state = crate::AppState {
+        config_file: Path::new(&config.data_dir).join("config.json"), config: Arc::new(Mutex::new(config.clone())),
+        jobs: Mutex::new(Default::default()),
+    };
+    let mut legacy = serde_json::to_value(config.clone()).unwrap();
+    legacy.as_object_mut().unwrap().remove("environmentVariables");
+    let mut draft = serde_json::from_value::<Config>(legacy).unwrap();
+    assert!(draft.environment_variables.is_empty());
+    let variables = json!({"UV_HTTP_TIMEOUT":"300", "APP_TEST":" 多个 = 号 ", "EMPTY":""});
+    draft.environment_variables = serde_json::from_value(variables.clone()).unwrap();
+    let saved = crate::save_config_inner(&state, draft).unwrap();
+    assert_eq!(serde_json::to_value(saved.clone().view()).unwrap()["environmentVariables"], variables);
+    let disk = read_json(&state.config_file);
+    assert_eq!(disk["environmentVariables"], variables);
+    assert_eq!(serde_json::from_value::<Config>(disk.clone()).unwrap().environment_variables, saved.environment_variables);
+    for (key, value) in [("", "x"), ("1BAD", "x"), ("A=B", "x"), ("a b", "x"), ("ToolDeck_PARAM_ID", "x"),
+                         ("BAD", "a\0b"), ("BAD", "x\ny")] {
+        let mut invalid = saved.clone();
+        invalid.environment_variables.insert(key.into(), value.into());
+        assert!(crate::save_config_inner(&state, invalid).is_err());
+    }
+    let mut variants = saved.clone();
+    variants.environment_variables.insert("uv_http_timeout".into(), "30".into());
+    assert_eq!(variants.validate_environment().is_err(), cfg!(windows));
+    assert_eq!(state.config().unwrap().environment_variables, saved.environment_variables);
+    assert_eq!(read_json(&state.config_file), disk);
+    crate::save_config_inner(&state, config.clone()).unwrap();
+    assert_eq!(read_json(&state.config_file)["environmentVariables"], json!({}));
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[test]
+fn tool_path_affects_runtime_detection_without_changing_the_parent_path() {
+    let (mut config, _) = fixture("node-example");
+    let parent = std::env::var_os("PATH");
+    let node = which::which("node").unwrap();
+    let name = if cfg!(windows) { "Path" } else { "PATH" };
+    config.environment_variables.insert(name.into(), config.data_dir.clone());
+    assert!(storage::detect(&config).node.is_none());
+    config.environment_variables.insert(name.into(), node.parent().unwrap().to_string_lossy().into());
+    assert_eq!(storage::find_executable(&config, "node"), Some(node));
+    assert_eq!(std::env::var_os("PATH"), parent);
+    fs::remove_dir_all(config.data_dir).unwrap();
+}
+
+#[test]
 fn switching_tools_directories_is_immediate_and_keeps_application_files_fixed() {
     let (config, id) = fixture("node-example");
     let root = Path::new(&config.data_dir);
@@ -699,7 +747,8 @@ async fn node_import_install_run_uninstall() {
     
     let events = Arc::new(Mutex::new(Vec::<Value>::new())); let sink=events.clone();
     let app: runner::EventSink = Arc::new(move |run, kind, payload| sink.lock().unwrap().push(json!({"runId":run,"type":kind,"payload":payload})));
-    let (config,id)=fixture("node-example"); let dir=storage::tool_dir(&config,&id).unwrap();
+    let (mut config,id)=fixture("node-example"); let dir=storage::tool_dir(&config,&id).unwrap();
+    config.environment_variables.insert("GLOBAL_TEST".into(), "literal=$value".into());
     assert!(!storage::list(&config).unwrap()[0].installed);
     let lifecycle = |event: &str| json!({"hookIndex":0,"event":event,"values":{}});
     assert!(runner::job(&app,&config,&id,"uninstalled-open","hook",Some("write"),
@@ -707,17 +756,23 @@ async fn node_import_install_run_uninstall() {
     fs::create_dir_all(dir.join("test-package")).unwrap();
     fs::write(dir.join("test-package/package.json"),r#"{"name":"tooldeck-test-package","version":"1.0.0","main":"index.js"}"#).unwrap();
     fs::write(dir.join("test-package/index.js"),"module.exports = 'dependency loaded';").unwrap();
-    fs::write(dir.join("package.json"),r#"{"type":"module","dependencies":{"tooldeck-test-package":"file:./test-package"}}"#).unwrap();
+    fs::write(dir.join("package.json"),r#"{"type":"module","scripts":{"install":"node verify-env.mjs"},"dependencies":{"tooldeck-test-package":"file:./test-package"}}"#).unwrap();
+    let check = "if (process.env.GLOBAL_TEST !== 'literal=$value') throw Error('environment missing');\n";
+    fs::write(dir.join("verify-env.mjs"), format!("{check}import {{writeFileSync}} from 'node:fs'; writeFileSync('installed.txt', 'ok');")).unwrap();
+    let hooks = fs::read_to_string(dir.join("lifecycle.mjs")).unwrap();
+    fs::write(dir.join("lifecycle.mjs"), format!("{check}{hooks}")).unwrap();
     let original=fs::read_to_string(dir.join("preview.mjs")).unwrap();
     fs::write(dir.join("original.mjs"), original).unwrap();
     fs::write(dir.join("preview.mjs"),format!(r#"import value from 'tooldeck-test-package';
 import {{ main as preview }} from './original.mjs';
 export function main(ctx) {{
+  {check}
   if (value !== 'dependency loaded') throw new Error('dependency missing');
   if (ctx.apiVersion !== '{HOST_API_VERSION}') throw new Error('unexpected API version');
   return preview(ctx);
 }}"#)).unwrap();
     runner::job(&app,&config,&id,"install-node","install",None,json!({}),flag()).await.unwrap();
+    assert!(dir.join("installed.txt").is_file());
     assert!(storage::list(&config).unwrap()[0].installed);
     runner::job(&app,&config,&id,"greet","hook",Some("greetOnOpen"),lifecycle("open"),flag()).await.unwrap();
     assert!(events.lock().unwrap().iter().any(|e| e["runId"] == "greet" && e["type"] == "clearOutput"));
@@ -731,7 +786,7 @@ export function main(ctx) {{
     let diagnostics = application_log(&config);
     assert!(diagnostics.contains("operation=run action=preview runId=run-node"));
     assert!(diagnostics.contains("operation=install") && diagnostics.contains("exitCode=0"));
-    assert!(!diagnostics.contains("Montréal") && !diagnostics.contains("runId=open"));
+    assert!(!diagnostics.contains("Montréal") && !diagnostics.contains("runId=open") && !diagnostics.contains("literal=$value"));
     // The write form may still be missing its required destination when name loses focus.
     let missing_event = runner::job(&app,&config,&id,"hook-missing-event","hook",Some("write"),
         json!({"hookIndex":0,"changedKeys":["name"],"values":{"name":"Ada"}}),flag()).await;
@@ -766,7 +821,11 @@ export function main(ctx) {{
 #[tokio::test]
 async fn python_uv_install_run_uninstall() {
     if std::env::var("TOOLDECK_TEST_UV").is_err() { eprintln!("Set TOOLDECK_TEST_UV to run the uv integration check"); return; }
-    let app: runner::EventSink = Arc::new(|_,_,_| {}); let (config,id)=fixture("python-example"); let dir=storage::tool_dir(&config,&id).unwrap();
+    let app: runner::EventSink = Arc::new(|_,_,_| {}); let (mut config,id)=fixture("python-example"); let dir=storage::tool_dir(&config,&id).unwrap();
+    let cache = Path::new(&config.data_dir).join("uv cache");
+    config.environment_variables.insert("UV_CACHE_DIR".into(), cache.to_string_lossy().into());
+    config.environment_variables.insert("UV_CONCURRENT_DOWNLOADS".into(), "2".into());
+    config.environment_variables.insert("VIRTUAL_ENV".into(), "ignored".into());
     let wheel=dir.join("tooldeck_test_dep-1.0.0-py3-none-any.whl");
     let mut zip=zip::ZipWriter::new(fs::File::create(&wheel).unwrap());
     for (name, content) in [
@@ -780,6 +839,10 @@ async fn python_uv_install_run_uninstall() {
     let original=fs::read_to_string(dir.join("preview.py")).unwrap();
     fs::write(dir.join("preview.py"),format!(r#"from tooldeck_test_dep import VALUE
 from pathlib import Path
+import os
+assert os.environ['UV_CONCURRENT_DOWNLOADS'] == '2'
+assert Path(os.environ['VIRTUAL_ENV']) == Path.cwd() / '.venv'
+assert Path(os.environ['PATH'].split(os.pathsep)[0]).parent == Path.cwd() / '.venv'
 assert VALUE == 'dependency loaded'
 {original}
 preview = main
@@ -790,6 +853,7 @@ def main(ctx):
     return preview(ctx)
 "#)).unwrap();
     runner::job(&app,&config,&id,"install-python","install",None,json!({}),flag()).await.unwrap();
+    assert!(cache.is_dir(), "uv should receive UV_CACHE_DIR from the app settings");
     assert!(python_venv(&dir).exists()); assert!(storage::list(&config).unwrap()[0].installed);
     runner::job(&app,&config,&id,"run-python","run",Some("preview"),json!({"name":"Montréal"}),flag()).await.unwrap();
     runner::job(&app,&config,&id,"uninstall-python","uninstall",None,json!({}),flag()).await.unwrap();
@@ -1162,12 +1226,13 @@ def main(ctx):
 #[tokio::test]
 async fn shell_receives_display_language_api_version_and_data_directory() {
     for (kind, example, file, script) in [
-        ("powershell", "pws-example", "preview.ps1", r#"if ($env:TOOLDECK_LOCALE -ne 'zh-CN' -or $env:TOOLDECK_API_VERSION -ne 'EXPECTED_API') { exit 1 }
+        ("powershell", "pws-example", "preview.ps1", r#"if ($env:GLOBAL_TEST -ne 'a=b c' -or $env:TOOLDECK_LOCALE -ne 'zh-CN' -or $env:TOOLDECK_API_VERSION -ne 'EXPECTED_API') { exit 1 }
 Set-Content -LiteralPath (Join-Path $env:TOOLDECK_DATA_DIR 'session.txt') -Value 'saved'"#),
-        ("bash", "bash-example", "preview.sh", r#"test "$TOOLDECK_LOCALE" = zh-CN && test "$TOOLDECK_API_VERSION" = EXPECTED_API && echo saved > "$TOOLDECK_DATA_DIR/session.txt""#),
+        ("bash", "bash-example", "preview.sh", r#"test "$GLOBAL_TEST" = 'a=b c' && test "$TOOLDECK_LOCALE" = zh-CN && test "$TOOLDECK_API_VERSION" = EXPECTED_API && echo saved > "$TOOLDECK_DATA_DIR/session.txt""#),
     ] {
         if which::which(if kind == "bash" { "bash" } else { "pwsh" }).is_err() { continue; }
         let (mut config, id) = fixture(example);
+        config.environment_variables.insert("GLOBAL_TEST".into(), "a=b c".into());
         config.locale = "zh-CN".into();
         let dir = storage::tool_dir(&config, &id).unwrap();
         if !compatible(&read_manifest(&dir).unwrap()) { continue; }

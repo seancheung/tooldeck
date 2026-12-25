@@ -1,5 +1,4 @@
 import Dropdown from './components/ui/dropdown';
-import Checkbox from './components/ui/checkbox';
 import Tooltip from './components/ui/tooltip';
 import { useConfirmation } from './components/useConfirmation';
 import Collapsible from './components/ui/collapsible';
@@ -7,7 +6,6 @@ import { ToastItem } from './components/ui/toast';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from './components/ui/table';
 import Tabs from './components/ui/tab';
 import Select from './components/ui/select';
-import Dialog from './components/ui/dialog';
 import Progress from './components/ui/progress';
 import Badge from './components/ui/badge';
 import { Button, Input } from './components/controls';
@@ -26,7 +24,7 @@ import { formFields, newForm, type ParamForm, type ParamPatch } from './paramFor
 import { ParamSessions, toolScope, actionScope } from './paramSessions';
 import { useParamHooks } from './useParamHooks';
 import { useToolCatalog } from './useToolCatalog';
-import { ToolsDirectorySetting } from './ToolsDirectorySetting';
+import { SettingsDialog } from './SettingsDialog';
 import { appendOutputEvent, stampOutputEvent, chronologicalOutput } from './outputEvents';
 import { latestToolRuns, clearActionRun, clearRunOutput } from './runState';
 import { OutputTable } from './OutputTable';
@@ -38,9 +36,8 @@ import { DotsThreeIcon, FunctionIcon, CubeIcon, DesktopIcon, PlugsIcon, Magnifyi
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FieldForm, defaults } from './FieldForm';
-import { PathDropZone } from './PathDropZone';
 import { createDropHandler } from './pathDrop';
-import type { Config, Detection, Event, Json, Run, Tool } from './types';
+import type { Config, Event, Json, Run, Tool } from './types';
 
 const runtimeLabel: Record<string,string> = { python: 'Python', nodejs: 'Node.js', bash: 'Bash', powershell: 'PowerShell' };
 
@@ -109,7 +106,6 @@ export default function App() {
   const locale = config?.locale ?? (/^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en');
   const tr = (key: string, values?: Record<string, string | number>) => translate(locale, key, values);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
-  const [detection, setDetection] = useState<Detection>({});
   const [documentId, setDocumentId] = useState('');
   const [markdown, setMarkdown] = useState('');
   const logEnd = useRef<HTMLDivElement>(null);
@@ -172,7 +168,7 @@ export default function App() {
         return { ...current, [key]: { ...previous, events: appendOutputEvent(previous.events, payload) } };
       });
     }).then(fn => { if (disposed) fn(); else { unlisten = fn; setEventsReady(true); } }).catch(e=>setMessage(String(e)));
-    Promise.all([refresh(), invoke<Config>('get_config').then(setConfig), invoke<Detection>('detect_runtimes').then(setDetection)]).catch(e => setMessage(String(e))).finally(()=>setLoading(false));
+    Promise.all([refresh(), invoke<Config>('get_config').then(setConfig)]).catch(e => setMessage(String(e))).finally(()=>setLoading(false));
     return () => { disposed = true; unlisten?.(); };
   }, []);
   useEffect(() => {
@@ -365,6 +361,7 @@ export default function App() {
           </>}
         </div></div></div><div className="header-actions"><Button className={`icon-button ${favorites.includes(selected)?'favorited':''}`} aria-label={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} title={favorites.includes(selected)?tr("Remove from favorites"):tr("Add to favorites")} onClick={()=>toggleFavorite(selected)}><StarIcon weight={favorites.includes(selected)?'fill':'regular'} size={21}/></Button><Button variant="secondary" className="secondary" disabled={busy||!!tool.issue||!tool.compatible||!needsInstall||tool.installed} onClick={()=>execute('install')}><DownloadSimpleIcon size={17}/>{tr("Install")}</Button>
           <Dropdown key={selected} align="end" items={[
+            { key: 'openDirectory', label: tr("Open directory"), icon: <FolderIcon/>, onSelect: () => openTarget(tool.directory) },
             { key: 'integrity', label: tr("Check integrity"), icon: <CheckCircleIcon/>, disabled: maintenanceDisabled, onSelect: () => checkIntegrity(tool) },
             { key: 'uninstall', label: tr("Uninstall"), icon: <MinusCircleIcon/>, disabled: busy || !!tool.issue || !needsInstall || !tool.installed, onSelect: () => execute('uninstall') },
             { key: 'clearLogs', label: tr("Clear logs"), icon: <BroomIcon/>, disabled: maintenanceDisabled, onSelect: () => clearToolLogs(tool) },
@@ -376,7 +373,7 @@ export default function App() {
           </Dropdown></div></header>
         {tool.issue ? <ToolIssuePanel id={selected} issue={tool.issue} busy={anyBusy || importing || !!pendingImport || !!integrity} reimport={()=>importZip(selected)}/> : <>
         <Tabs className="tool-tabs" aria-label={tr("Actions")} value={tab} onChange={setTab} items={([['actions',tr("Run")],['settings',tr("Tool settings")],['dependencies',tr("Information")],['docs',tr("Docs")]] as const).filter(([id]) => (id !== 'settings' || Object.keys(tool.manifest.settings).length > 0) && (id !== 'docs' || tool.manifest.docs.length > 0)).map(([value,label])=>({value,label}))}/>
-        {tab==='actions'?<SplitWorkspace><form className="parameters" onSubmit={e=>{e.preventDefault();execute('run');}}><div className="parameter-scroll"><div className="field"><label htmlFor="action">{tr("Action")}</label><Select id="action" icon={<FunctionIcon aria-hidden="true"/>} className="w-full min-w-0" value={actionId} disabled={formDisabled} onChange={id=>selectAction(tool,id)} options={Object.entries(tool.manifest.actions).map(([value,a])=>({value,label:a.name}))}/>{action?.description&&<p className="action-description">{action.description}</p>}</div><FieldForm key={JSON.stringify([selected,actionId,tool.manifest.version,formReset])} onCommit={hooks.commit} fields={formFields(action?.params, form)} values={form.values} onChange={values => setForm({...currentForm.current, values})} disabled={formDisabled}/></div><div className="run-footer"><Tooltip content={tr("Reset form and clear output")}><Button type="button" variant="secondary" className="secondary reset-action" disabled={actionDisabled} onClick={resetAction}><ArrowClockwiseIcon size={17}/>{tr("Reset")}</Button></Tooltip>{activeRun?<Button type="button" variant="danger" className="stop" onClick={()=>invoke('cancel_job',{runId:activeRun.id}).catch(e=>setMessage(String(e)))}><StopIcon size={19} weight="fill"/>{tr(activeRun.operation==='install'?'Stop installation':'Stop run')}</Button>:<Button variant="primary" className="primary" disabled={actionDisabled}><PlayIcon size={19} weight="fill"/>{tr("Run")}</Button>}</div></form>
+        {tab==='actions'?<SplitWorkspace><form className="parameters" onSubmit={e=>{e.preventDefault();execute('run');}}><div className="parameter-scroll"><div className="field"><span className="field-title" id="action-title">{tr("Action")}</span><Select id="action" aria-labelledby="action-title" icon={<FunctionIcon aria-hidden="true"/>} className="w-full min-w-0" value={actionId} disabled={formDisabled} onChange={id=>selectAction(tool,id)} options={Object.entries(tool.manifest.actions).map(([value,a])=>({value,label:a.name}))}/>{action?.description&&<p className="action-description">{action.description}</p>}</div><FieldForm key={JSON.stringify([selected,actionId,tool.manifest.version,formReset])} onCommit={hooks.commit} fields={formFields(action?.params, form)} values={form.values} onChange={values => setForm({...currentForm.current, values})} disabled={formDisabled}/></div><div className="run-footer"><Tooltip content={tr("Reset form and clear output")}><Button type="button" variant="secondary" className="secondary reset-action" disabled={actionDisabled} onClick={resetAction}><ArrowClockwiseIcon size={17}/>{tr("Reset")}</Button></Tooltip>{activeRun?<Button type="button" variant="danger" className="stop" onClick={()=>invoke('cancel_job',{runId:activeRun.id}).catch(e=>setMessage(String(e)))}><StopIcon size={19} weight="fill"/>{tr(activeRun.operation==='install'?'Stop installation':'Stop run')}</Button>:<Button variant="primary" className="primary" disabled={actionDisabled}><PlayIcon size={19} weight="fill"/>{tr("Run")}</Button>}</div></form>
         <section className="output"><div className="output-header"><div><h2>{tr("Output")}</h2>{run?.actionName&&<p className="output-action">{run.actionName}</p>}</div>{run&&<span className={`status ${run.status}`}>{run.status==='running'?<CircleNotchIcon className="spin" size={15}/>:run.status==='success'?<CheckCircleIcon size={15}/>:<WarningCircleIcon size={15}/>}{{running:tr("Running"),success:tr("Completed"),error:tr("Failed"),cancelled:tr("Cancelled")}[run.status]}{run.ended&&' · '+tr("{seconds} s", {seconds:((run.ended-run.started)/1000).toFixed(1)})}</span>}</div>{!run && !hooks.events.length?<div className="output-empty"><TerminalIcon size={38}/><p>{tr("No output")}</p></div>:<div className="output-content">{progress&&<div className="progress"><div><span>{progress.message||tr("Processing")}</span><span>{percent!==undefined?`${percent}%`:''}</span></div>{percent!==undefined && <Progress value={percent} aria-label={progress.message||tr("Processing")}/>}</div>}<div className="links">{outputEvents.filter(e=>e.type==='link').map((e,i)=><Button key={i} onClick={()=>openTarget(e.payload.target)}>{e.payload.kind==='directory'?<FolderIcon size={23}/>:e.payload.kind==='url'?<ArrowSquareOutIcon size={23}/>:<FileIcon size={23}/>}<span>{e.payload.label||e.payload.target}</span><CaretRightIcon size={17}/></Button>)}</div><div className="log-stream" aria-live="polite">{outputEvents.filter(e=>e.type==='log'||e.type==='output'||e.type==='table'||e.type==='details'||e.type==='completion').map((e,i)=>e.type==='details'?<Collapsible className="output-details" key={JSON.stringify([e.runId,e.payload.id])} title={`${showTimestamps && e.time ? `[${e.time}] ` : ""}${e.payload.title}`}><pre>{e.payload.text}</pre></Collapsible>:<div className={`log-line ${e.payload?.level||''}`} key={e.sequence ?? i}>{showTimestamps && e.time && <time>[${e.time}]</time>}{e.type==='completion'?<span className={`completion ${e.payload.status}`}>{nativeMessage(locale,e.payload.message)}</span>:e.type==='table'?<OutputTable value={e.payload} onOpen={openTarget}/>:e.type==='output'?<pre>{JSON.stringify(e.payload,null,2)}</pre>:<span>{e.payload.message}</span>}</div>)}<div ref={logEnd}/></div></div>}</section></SplitWorkspace>
         :tab==='settings'?<form className="settings-content" onSubmit={e=>{e.preventDefault();saveSettings();}}><FieldForm key={JSON.stringify([selected,tool.manifest.version,settingsReset])} fields={tool.manifest.settings} values={toolSettings} onChange={setToolSettings} disabled={formDisabled}/>{Object.keys(tool.manifest.settings).length?<div className="settings-actions"><Button type="button" variant="secondary" className="secondary" disabled={formDisabled} title={tr("Restore defaults; save to apply")} onClick={()=>{setToolSettings(defaults(tool.manifest.settings));setSettingsReset(value=>value+1);}}><ArrowClockwiseIcon size={16}/>{tr("Reset")}</Button><Button variant="primary" className="primary compact" disabled={formDisabled}>{tr("Save")}</Button></div>:<div className="quiet-empty">{tr("No settings")}</div>}</form>
         :tab==='dependencies'?<InformationPanel key={selected} tool={tool}/>:<section className="documents">{tool.manifest.docs.length?<><div className="document-picker"><Select menuClassName="document-picker-menu" icon={<BookOpenIcon aria-hidden="true"/>} aria-label={tr("Select document")} value={documentId} onChange={setDocumentId} options={tool.manifest.docs.map(d=>({value:d.id,label:d.title}))}/></div><article className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm, remarkExplicitLinks]} components={{a:({href,children})=><a href={href} onClick={e=>{e.preventDefault();if(href)openTarget(href.startsWith('http')?href:`${tool.directory}/${href}`);}}>{children}</a>}}>{markdown}</ReactMarkdown></article></>:<div className="quiet-empty">{tr("No documentation")}</div>}</section>}
@@ -384,73 +381,9 @@ export default function App() {
       </>}
     </main>
     {message&&<div className="app-notification"><ToastItem key={message} toast={{id:'app-message',description:nativeMessage(locale,message),variant:'default',duration:4000}} fromTop={false} closeLabel={tr("Dismiss")} onDismiss={()=>setMessage('')}/></div>}
-    {settingsOpen && config && <SettingsDialog config={config} detection={detection} busy={anyBusy || importing || hooks.pendingCount > 0} close={()=>setSettingsOpen(false)} error={setMessage} saved={applySettings}/>}
+    {settingsOpen && config && <SettingsDialog config={config} busy={anyBusy || importing || hooks.pendingCount > 0} close={()=>setSettingsOpen(false)} error={setMessage} saved={applySettings}/>}
     {confirmationDialog}
   </div></LocaleContext.Provider>;
-}
-
-function SettingsDialog({config,detection,busy,close,error,saved}:{config:Config;detection:Detection;busy:boolean;close:()=>void;error:(s:string)=>void;saved:(c:Config)=>Promise<void>}){
-  const { confirm, confirmationDialog } = useConfirmation();
-  const tr = useTranslator();
-  const [draft,setDraft]=useState(config); const [found,setFound]=useState(detection); const [saving,setSaving]=useState(false);
-  type Versions = {app: string; hostApi: string};
-  const [versions, setVersions] = useState<Versions>();
-  useEffect(() => {
-    invoke<Versions>('get_versions').then(setVersions).catch(e => error(String(e)));
-  }, [error]);
-  type LogScope = 'app' | 'tools';
-  const [clearScope,setClearScope]=useState<LogScope>();
-  const clearing = clearScope !== undefined;
-  const [logMessage,setLogMessage]=useState('');
-  const logLabels = {app: tr("Clear application logs"), tools: tr("Clear all tool logs")};
-  async function clearLogs(scope: LogScope){
-    const message = scope === 'app' ? tr("Clear ToolDeck application logs? Tool logs will be kept.")
-      : tr("Clear logs for all tools, including deleted tools? Application logs will be kept.");
-    if(!await confirm(message, {title:logLabels[scope],kind:'warning',okLabel:tr("Clear"),cancelLabel:tr("Cancel")}))return;
-    setClearScope(scope);setLogMessage('');
-    try {
-      const count = await invoke<number>(scope === 'app' ? 'clear_app_logs' : 'clear_run_logs');
-      setLogMessage(scope === 'app' ? tr("Cleared {count} application log files", { count }) : tr("Cleared {count} tool log files", { count }));
-    } catch(e) {error(String(e));} finally {setClearScope(undefined);}
-  }
-  type PathSetting = 'nodePath' | 'uvPath' | 'toolsDir';
-  function updatePath(field: PathSetting, path: string) {
-    setDraft(current => ({...current, [field]: path}));
-  }
-  async function choose(field:'nodePath' | 'uvPath'){try{const value=await open({multiple:false,title:tr("Choose executable")});if(typeof value==='string')updatePath(field, value);}catch(e){error(String(e));}}
-  async function submit(){setSaving(true);try{const value=await invoke<Config>('save_config',{config:draft});await saved(value);close();}catch(e){error(String(e));}finally{setSaving(false);}}
-  return <><Dialog closeLabel={tr("Cancel")} open title={tr("App settings")} className="app-dialog dialog-controls" closable={!saving && !clearing} onOpenChange={open=>{if(!open&&!saving&&!clearing)close();}} footer={<>
-      {versions && <div className="mr-auto flex flex-wrap gap-x-3 self-center select-text text-xs text-content-300">
-        <span>ToolDeck v{versions.app}</span>
-        <span>Host API v{versions.hostApi}</span>
-      </div>}
-      <Button variant="secondary" className="secondary" disabled={saving||clearing} onClick={close}>{tr("Cancel")}</Button><Button variant="primary" className="primary compact" onClick={submit} disabled={busy||saving||clearing}>{saving?tr("Saving…"):tr("Save")}</Button></>}><div className="dialog-body"><div className="field"><label htmlFor="display-language">{tr("Display language")}</label><Select<Config['locale']> id="display-language" menuClassName="dialog-controls" className="w-full min-w-0" value={draft.locale} onChange={locale=>setDraft({...draft,locale})} options={[{value:"en",label:"English"},{value:"zh-CN",label:translate("zh-CN", "Simplified Chinese")}]}/></div><h3>{tr("System runtimes")}</h3>
-      {([['nodePath','Node.js',found.node],['uvPath','uv',found.uv]] as const).map(([key,label,detected]) => (
-        <div className="field" key={key}>
-          <label htmlFor={key}>{label}</label>
-          <PathDropZone className="input-group" kind="file" disabled={saving || clearing} onPaths={([path]) => updatePath(key, path)} onError={error}>
-            <Input id={key} placeholder={detected || tr("Not detected")} value={draft[key]} readOnly disabled={saving || clearing}/>
-            {draft[key] && <Button variant="secondary" shape="square" disabled={saving || clearing} aria-label={tr("Auto-detect")} onClick={() => updatePath(key, '')}><ArrowClockwiseIcon size={16}/></Button>}
-            <Button variant="secondary" shape="square" disabled={saving || clearing} title={tr("Choose {name}", { name: label })} onClick={() => choose(key)}><FolderIcon size={20}/></Button>
-          </PathDropZone>
-        </div>
-      ))}
-      <Button type="button" variant="secondary" onClick={()=>invoke<Detection>('detect_runtimes').then(setFound).catch(e=>error(String(e)))}><ArrowClockwiseIcon size={17}/>{tr("Detect again")}</Button>
-      <div className="section-divider"/>
-      <ToolsDirectorySetting value={draft.toolsDir} defaultPath={config.defaultToolsDir} disabled={saving || clearing}
-        onChange={path => updatePath('toolsDir', path)} onError={error}/>
-      <div className="section-divider"/><h3>{tr("Tool package imports")}</h3>
-      <Checkbox label={tr("Allow reinstalls and downgrades")} value={draft.allowOverwriteInstall ?? false}
-        disabled={saving || clearing} aria-describedby="overwrite-install-hint"
-        onChange={allowOverwriteInstall => setDraft(current => ({...current, allowOverwriteInstall}))}/>
-      <p className="hint" id="overwrite-install-hint">{tr("When importing a ZIP package, you can install the same or an earlier version of an existing tool.")}</p>
-      <div className="section-divider"/><h3>{tr("Logs")}</h3>
-      <div className="mb-3"><Checkbox label={tr("Show output timestamps")} value={draft.showOutputTimestamps ?? false}
-        onChange={showOutputTimestamps => setDraft(current => ({...current, showOutputTimestamps}))}/></div>
-      <div className="flex flex-wrap gap-2">{(['app', 'tools'] as const).map(scope =>
-        <Button key={scope} type="button" variant="secondary" className="secondary" disabled={busy||saving||clearing}
-          onClick={()=>clearLogs(scope)}>{clearScope === scope ? tr("Clearing…") : logLabels[scope]}</Button>
-      )}</div>{logMessage&&<p role="status" className="hint">{logMessage}</p>}</div></Dialog>{confirmationDialog}</>;
 }
 
 interface DependencyFile { manager: string; file: string; lockfile?: string; content: string }

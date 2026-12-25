@@ -66,6 +66,9 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
   const id = `field-${name}`;
   const description = field.ui?.description?.trim();
   const descriptionId = description ? `description-${id}` : undefined;
+  // Keep the accessible name without a label's implicit click on the control.
+  const titleId = `title-${id}`;
+  const controlProps = {id, 'aria-labelledby': titleId, 'aria-describedby': descriptionId};
   const committed = useRef(value);
   useLayoutEffect(() => { if (pathPicker) committed.current = value; }, [pathPicker, value]);
   function commitValue(next: Json | undefined) {
@@ -95,7 +98,7 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
     } catch (e) { setError(String(e)); }
   }
   const textProps = {
-    id, 'aria-describedby': descriptionId, placeholder: field.ui?.placeholder ?? (acceptsDrop ? tr(component === 'directory' ? 'Drop a folder here' : 'Drop a file here') : undefined), required: field.required,
+    ...controlProps, placeholder: field.ui?.placeholder ?? (acceptsDrop ? tr(component === 'directory' ? 'Drop a folder here' : 'Drop a file here') : undefined), required: field.required,
     minLength: schema.minLength, maxLength: schema.maxLength, value: value === undefined ? '' : String(value),
     disabled, readOnly: pathPicker, autoComplete: 'off', onBlur: () => commitValue(value),
   };
@@ -111,7 +114,7 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
     const current = value === undefined ? schema.default : value;
     const selected = multi ? (Array.isArray(current) ? current : []) : current === undefined ? [] : [current];
     const indices = selected.map(item => choices.findIndex(option => equal(option, item))).filter(i => i >= 0).map(String);
-    return <FormSelect id={id} aria-describedby={descriptionId} multiple={multi} required={field.required || hasDefault}
+    return <FormSelect {...controlProps} multiple={multi} required={field.required || hasDefault}
       disabled={disabled} options={options} placeholder={field.ui?.placeholder || tr("Select…")}
       value={indices} onChange={next => {
         const items = next.map(index => choices[Number(index)]);
@@ -131,14 +134,17 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
       input.setCustomValidity(message);
     }
   }
-  const fieldLabel = <>{label}{field.required && <span className="required"> *</span>}</>;
+  const fieldLabel = <span id={titleId} className="field-title">{label}{field.required && <span className="required" aria-hidden="true"> *</span>}</span>;
   const contents = <>
-    {component !== 'checkbox' && <label htmlFor={id}>{fieldLabel}</label>}
-    {component === 'checkbox' ? <Checkbox id={id} aria-describedby={descriptionId} value={value === true} disabled={disabled} onChange={choose} label={fieldLabel}/>
+    {component !== 'checkbox' && fieldLabel}
+    {component === 'checkbox' ? <div className="flex items-center gap-2 text-sm">
+          <Checkbox {...controlProps} value={value === true} disabled={disabled} onChange={choose}/>
+          {fieldLabel}
+        </div>
       : component === 'select' ? renderSelect()
       : multiple ? <div className="file-selection">
           <div className="input-group w-full">
-            <Input id={id} aria-describedby={descriptionId} readOnly disabled={disabled}
+            <Input {...controlProps} readOnly disabled={disabled}
               placeholder={field.ui?.placeholder ?? tr(acceptsDrop ? "Drop files here" : "No files selected")}
               value={Array.isArray(value) && value.length > 0 ? tr("{count} files selected", {count: value.length}) : ''}/>
             <Tooltip content={tr("Choose files")}>
@@ -149,13 +155,13 @@ function FieldInput({ name, field, value, set, commit, disabled }: { name: strin
           </div>
         </div>
       : component === 'number' ? <InputNumber
-          id={id} aria-describedby={descriptionId} className="w-full" placeholder={field.ui?.placeholder} required={field.required}
+          {...controlProps} className="w-full" placeholder={field.ui?.placeholder} required={field.required}
           value={typeof value === 'number' ? value : null} integer={schema.type === 'integer'}
           min={schema.minimum} max={schema.maximum} disabled={disabled}
           clearable onClear={() => choose(undefined)} onChange={choose}
         />
       : ['textarea', 'json', 'tags'].includes(component) || schema.type === 'object' || schema.type === 'array' ? <Textarea
-          id={id} aria-describedby={descriptionId} error={!!error} aria-invalid={!!error} placeholder={field.ui?.placeholder}
+          {...controlProps} error={!!error} aria-invalid={!!error} placeholder={field.ui?.placeholder}
           disabled={disabled} required={field.required} rows={4}
           value={raw ?? (typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value, null, 2))}
           onChange={e => editTextarea(e.currentTarget)} onBlur={e => { if (e.target.validity.valid) commitValue(value); }}

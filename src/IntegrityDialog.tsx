@@ -25,7 +25,7 @@ export function IntegrityDialog({check, close}: {check: IntegrityCheck; close: (
     [tr('Additional files'), report.added],
   ] as const;
 
-  return <Dialog open className="app-dialog" title={tr('Check integrity')} description={name}
+  return <Dialog open closeOnOutsidePress className="app-dialog" title={tr('Check integrity')} description={name}
     closeLabel={tr('Close')} closable={!pending} onOpenChange={open => { if (!open && !pending) close(); }}
     footer={!pending && <Button type="button" variant="primary" autoFocus onClick={close}>{tr('OK')}</Button>}>
     <div role="status" className="flex items-center gap-2 font-medium">

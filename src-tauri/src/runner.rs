@@ -12,13 +12,30 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd.kill_on_drop(true);
     cmd
 }
-async fn capture(program: &str, args: &[&str]) -> Result<String> {
-    let output = command(program).args(args).output().await.map_err(error)?;
+// Only tool processes inherit app settings. Keep the desktop process and taskkill independent.
+fn tool_command(config: &Config, program: &str) -> Command {
+    let mut cmd = command(program);
+    cmd.envs(&config.environment_variables);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().to_ascii_uppercase().starts_with("TOOLDECK_") { cmd.env_remove(key); }
+    }
+    cmd
+}
+
+fn prepend_path(cmd: &mut Command, config: &Config, first: &Path) -> Result<()> {
+    let mut paths = vec![first.to_path_buf()];
+    if let Some(path) = config.search_path() { paths.extend(std::env::split_paths(&path)); }
+    cmd.env("PATH", std::env::join_paths(paths).map_err(error)?);
+    Ok(())
+}
+
+async fn capture(config: &Config, program: &str, args: &[&str]) -> Result<String> {
+    let output = tool_command(config, program).args(args).output().await.map_err(error)?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().into()); }
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
 fn executable(config: &Config, kind: &str) -> Result<String> {
-    let detected = storage::detect();
+    let detected = storage::detect(config);
     match kind {
         "nodejs" => if config.node_path.is_empty() { detected.node } else { Some(config.node_path.clone()) },
         "uv" => if config.uv_path.is_empty() { detected.uv } else { Some(config.uv_path.clone()) },
@@ -30,17 +47,17 @@ fn executable(config: &Config, kind: &str) -> Result<String> {
         format!("{kind} was not found. Check the runtime path in app settings.")
     })
 }
-async fn system_python(uv: &str, version: &str) -> Result<String> {
+async fn system_python(config: &Config, uv: &str, version: &str) -> Result<String> {
     // uv accepts a PEP 440 range; manifest ranges use space-separated comparators.
     let request = version.split_whitespace().collect::<Vec<_>>().join(",");
-    capture(uv, &["python", "find", "--system", "--no-python-downloads", &request]).await
+    capture(config, uv, &["python", "find", "--system", "--no-python-downloads", &request]).await
 }
 fn version_number(text: &str) -> Option<&str> {
     text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find(|s| s.matches('.').count() >= 2)
 }
 async fn check_version(config: &Config, program: &str, runtime: &Runtime, report: bool) -> Result<()> {
     let args: &[&str] = if runtime.kind == "powershell" { &["-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"] } else { &["--version"] };
-    let text = capture(program, args).await.inspect_err(|_| app_log::warn(config, "runtime", format!("Version check failed runtime={}", runtime.kind)))?;
+    let text = capture(config, program, args).await.inspect_err(|_| app_log::warn(config, "runtime", format!("Version check failed runtime={}", runtime.kind)))?;
     let version = version_number(&text).ok_or_else(|| {
         app_log::warn(config, "runtime", format!("Unrecognized version runtime={}", runtime.kind));
         format!("Unrecognized runtime version: {text}")
@@ -88,10 +105,9 @@ async fn npm_command(config: &Config, dir: &Path) -> Result<Command> {
     let node = executable(config, "nodejs")?;
     let parent = Path::new(&node).parent().ok_or("Invalid Node.js path")?;
     let candidates = [parent.join("node_modules/npm/bin/npm-cli.js"), parent.join("../lib/node_modules/npm/bin/npm-cli.js")];
-    let cli = candidates.into_iter().find(|p| p.is_file()).or_else(|| which::which("npm").ok().and_then(|p| p.canonicalize().ok()).filter(|p| p.extension().is_some_and(|e| e == "js")) ).ok_or("npm-cli.js was not found. Select a Node.js installation with npm.")?;
-    let mut cmd = command(&node); cmd.arg(cli).current_dir(dir);
-    let mut paths = vec![parent.to_path_buf()]; paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
-    cmd.env("PATH", std::env::join_paths(paths).map_err(error)?);
+    let cli = candidates.into_iter().find(|p| p.is_file()).or_else(|| storage::find_executable(config, "npm").and_then(|p| p.canonicalize().ok()).filter(|p| p.extension().is_some_and(|e| e == "js")) ).ok_or("npm-cli.js was not found. Select a Node.js installation with npm.")?;
+    let mut cmd = tool_command(config, &node); cmd.arg(cli).current_dir(dir);
+    prepend_path(&mut cmd, config, parent)?;
     Ok(cmd)
 }
 #[cfg(test)]
@@ -168,22 +184,24 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
         return Ok("Environment uninstalled. Tool files and settings were retained.".into());
     }
     if !compatible(&m) { return Err("This tool does not support the current platform or architecture".into()); }
+    // Also validate manually edited configuration before preparing any child processes.
+    config.validate_environment()?;
     let saved = storage::saved_settings(&dir)?;
     if operation == "install" {
         let marker = dir.join(".tooldeck/installed.json");
         if marker.exists() { std::fs::remove_file(&marker).map_err(error)?; }
         if m.runtime.kind == "python" {
             let uv = executable(config, "uv")?;
-            if let Ok(Ok(text)) = tokio::time::timeout(Duration::from_secs(2), capture(&uv, &["--version"])).await {
+            if let Ok(Ok(text)) = tokio::time::timeout(Duration::from_secs(2), capture(config, &uv, &["--version"])).await {
                 if let Some(version) = version_number(&text) { app_log::info(config, "runtime", format!("Using runtime=uv version={version}")); }
             }
             let interpreter = python_venv(&dir);
             if !interpreter.is_file() || !dir.join(".venv/pyvenv.cfg").is_file() {
-                let base = system_python(&uv, &m.runtime.version).await.inspect_err(|_|
+                let base = system_python(config, &uv, &m.runtime.version).await.inspect_err(|_|
                     app_log::warn(config, "runtime", format!("Python discovery failed required={}", app_log::field(&m.runtime.version))))?;
                 check_version(config, &base, &m.runtime, true).await?;
                 emit(app, run, "log", json!({"message":crate::locale::host_text(&config.locale, "Creating Python environment .venv"),"level":"info"}));
-                let mut cmd = command(&uv);
+                let mut cmd = tool_command(config, &uv);
                 cmd.args(["venv", "--python", &base, "--no-python-downloads"])
                     .arg(dir.join(".venv")).current_dir(&dir);
                 process(config, cmd, app, run, flag.clone(), 0, Some("venv")).await?;
@@ -191,7 +209,7 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
             let path = interpreter.to_string_lossy();
             check_version(config, &path, &m.runtime, true).await?;
             if let Some(deps) = &m.dependencies {
-                let mut cmd = command(&uv);
+                let mut cmd = tool_command(config, &uv);
                 cmd.args(["pip", "install", "--python"]).arg(&interpreter)
                     .arg("-r").arg(&deps.file).current_dir(&dir);
                 process(config, cmd, app, run, flag, 0, Some("pip")).await?;
@@ -241,13 +259,10 @@ async fn job_inner(app: &EventSink, config: &Config, id: &str, run: &str, operat
     let mut context = json!({"locale":config.locale,"apiVersion":HOST_API_VERSION,"runId":run,"toolId":id,"toolVersion":m.version,"actionId":action_id,"params":params,"settings":settings,"paths":{"tool":dir,"data":data,"temp":temp}});
     if let Some(event) = &event { context["hookEvent"] = event.clone(); }
     let entry = dir.join(entry_name);
-    let mut cmd = command(&runtime); cmd.current_dir(&dir);
-    for (key,_) in std::env::vars_os() { if key.to_string_lossy().to_ascii_uppercase().starts_with("TOOLDECK_") { cmd.env_remove(key); } }
+    let mut cmd = tool_command(config, &runtime); cmd.current_dir(&dir);
     if m.runtime.kind == "python" {
-        let mut paths = vec![Path::new(&runtime).parent().unwrap().to_path_buf()];
-        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
-        cmd.env("VIRTUAL_ENV", dir.join(".venv")).env("PATH", std::env::join_paths(paths).map_err(error)?)
-            .env_remove("PYTHONHOME").env_remove("PYTHONPATH");
+        prepend_path(&mut cmd, config, Path::new(&runtime).parent().unwrap())?;
+        cmd.env("VIRTUAL_ENV", dir.join(".venv")).env_remove("PYTHONHOME").env_remove("PYTHONPATH");
     }
     let mut ipc = None;
     if matches!(m.runtime.kind.as_str(), "python"|"nodejs") {

@@ -459,8 +459,12 @@ pub fn delete(config: &Config, id: &str, options: DeleteOptions) -> Result<()> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detection { pub node: Option<String>, pub uv: Option<String>, pub powershell: Option<String>, pub bash: Option<String> }
-pub fn detect() -> Detection {
-    fn find(name: &str) -> Option<String> { which::which(name).ok().map(|p| p.to_string_lossy().into()) }
+pub fn find_executable(config: &Config, name: &str) -> Option<PathBuf> {
+    which::which_in(name, config.search_path(), std::env::current_dir().ok()?).ok()
+}
+
+pub fn detect(config: &Config) -> Detection {
+    let find = |name: &str| find_executable(config, name).map(|p| p.to_string_lossy().into());
     let uv = find("uv").or_else(|| {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
         let path = PathBuf::from(home).join(if cfg!(windows) { ".local/bin/uv.exe" } else { ".local/bin/uv" });

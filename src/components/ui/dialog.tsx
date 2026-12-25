@@ -44,6 +44,8 @@ export type DialogProps = VariantProps<typeof contentVariants> & {
   footer?: React.ReactNode;
   children?: React.ReactNode;
   closable?: boolean;
+  /** Only opt in for informational dialogs that have no decision or edits to lose. */
+  closeOnOutsidePress?: boolean;
   closeLabel?: string;
   className?: string;
 };
@@ -56,6 +58,7 @@ export default function Dialog({
   footer,
   children,
   closable = true,
+  closeOnOutsidePress = false,
   closeLabel = "Close",
   size,
   className,
@@ -65,12 +68,16 @@ export default function Dialog({
 
   const { refs, context } = useFloating({
     open,
-    onOpenChange,
+    onOpenChange(next, _event, reason) {
+      // Escape belongs to the open popup even before focus reaches its first option.
+      if (reason === "escape-key" && refs.floating.current?.querySelector('[aria-haspopup][aria-expanded="true"]')) return;
+      onOpenChange?.(next);
+    },
   });
 
   const dismiss = useDismiss(context, {
     escapeKey: closable,
-    outsidePress: closable,
+    outsidePress: closable && closeOnOutsidePress,
   });
   const role = useRole(context);
 

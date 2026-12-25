@@ -55,7 +55,7 @@ export function Textarea({ onChange, onClear, ...props }: Omit<ComponentProps<ty
 
 // Both controls use enum indices so even null and empty strings are real choices.
 type SelectProps = {
-  id: string; 'aria-describedby'?: string; value: string[]; options: { value: string; label: string }[];
+  id: string; 'aria-labelledby'?: string; 'aria-describedby'?: string; value: string[]; options: { value: string; label: string }[];
   placeholder: string; required?: boolean; disabled?: boolean; multiple?: boolean;
   onChange: (value: string[]) => void;
 };

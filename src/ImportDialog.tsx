@@ -32,7 +32,7 @@ export function isHostApiMismatch(error: unknown): error is HostApiMismatch {
 
 export function HostApiDialog({ details, close }: { details: HostApiMismatch; close: () => void }) {
   const tr = useTranslator();
-  return <Dialog open className="app-dialog" closeLabel={tr("Close")} onOpenChange={open => { if (!open) close(); }}
+  return <Dialog open closeOnOutsidePress className="app-dialog" closeLabel={tr("Close")} onOpenChange={open => { if (!open) close(); }}
     title={<span className="flex items-center gap-2"><WarningCircleIcon className="warning-text" size={22} aria-hidden="true"/>{tr("Incompatible Host API version")}</span>}
     description={tr("Cannot import “{name}” v{version}.", {name:details.name, version:details.version})}
     footer={<Button type="button" variant="primary" autoFocus onClick={close}>{tr("OK")}</Button>}>

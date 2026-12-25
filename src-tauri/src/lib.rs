@@ -89,14 +89,13 @@ async fn clear_tool_data(state: State<'_, AppState>, id: String) -> Result<()> {
     with_idle_tool(&state, id, "clearData", storage::clear_data).await
 }
 #[tauri::command]
-fn detect_runtimes(state: State<AppState>) -> storage::Detection {
-    let d = storage::detect();
-    if let Ok(config) = state.config() {
-        app_log::info(&config, "runtime", format!("Detected node={} uv={} python={} powershell={} bash={}",
-            d.node.is_some(), d.uv.is_some(), which::which("python").or_else(|_| which::which("python3")).is_ok(),
-            d.powershell.is_some(), d.bash.is_some()));
-    }
-    d
+fn detect_runtimes(state: State<AppState>) -> Result<storage::Detection> {
+    let config = state.config()?;
+    let d = storage::detect(&config);
+    app_log::info(&config, "runtime", format!("Detected node={} uv={} python={} powershell={} bash={}",
+        d.node.is_some(), d.uv.is_some(), ["python", "python3"].iter().any(|name| storage::find_executable(&config, name).is_some()),
+        d.powershell.is_some(), d.bash.is_some()));
+    Ok(d)
 }
 
 #[tauri::command]
@@ -134,6 +133,7 @@ fn save_config_inner(state: &AppState, config: Config) -> Result<Config> {
     if !jobs.is_empty() { return Err("Wait for running jobs before changing settings".into()); }
     let config = config.with_data_dir(state.config()?.data_dir);
     if !matches!(config.locale.as_str(), "en" | "zh-CN") { return Err("Unsupported display language".into()); }
+    config.validate_environment()?;
     for path in [&config.node_path, &config.uv_path] { if !path.is_empty() && !std::path::Path::new(path).is_file() { return Err(format!("Executable does not exist: {path}")); } }
     storage::open_library(&config)?;
     write_json(&state.config_file, &config)?;

@@ -11,14 +11,31 @@ const { FieldForm } = loadComponent('src/FieldForm.tsx', {
   './paramForm': loadComponent('src/paramForm.ts'), './i18n': i18n, '@tauri-apps/plugin-dialog': {}, '@phosphor-icons/react': {}
 });
 
-test('checkboxes use the manifest field name as their only label in either language', () => {
+test('checkbox titles name the box in either language without making the text toggle it', () => {
   for (const [locale, enabled] of [['en', 'Enabled'], ['zh-CN', uiChinese.Enabled]]) {
     const html = renderToStaticMarkup(React.createElement(i18n.LocaleContext.Provider, { value: locale },
       React.createElement(FieldForm, { fields: { flag: { schema: {type:'boolean'}, ui: {label:'Custom field'} } },
         values: {flag:true}, onChange() {} })));
     assert.ok(!html.includes(enabled));
-    assert.equal(html.match(/<label\b/g)?.length, 1);
-    assert.match(html, /<input[^>]*type="checkbox"[^>]*>[\s\S]*Custom field[\s\S]*<\/label>/);
+    assert.equal(html.match(/Custom field/g)?.length, 1);
+    assert.match(html, /<input[^>]*type="checkbox"[^>]*aria-labelledby="title-field-flag"/);
+    assert.match(html, /<\/label><span id="title-field-flag"[^>]*>Custom field<\/span>/);
+  }
+});
+
+test('field titles are non-interactive and preserve names and descriptions for all inputs', () => {
+  for (const component of ['text', 'number', 'textarea', 'select', 'multiple']) {
+    const field = {
+      schema: {type: 'string', enum: ['one']},
+      ui: {label: 'Choose', description: 'Help', component: component === 'multiple' ? 'select' : component, multiple: component === 'multiple'},
+    };
+    const html = renderToStaticMarkup(React.createElement(FieldForm, {
+      fields:{choice:field}, values:{}, onChange() {},
+    }));
+    assert.match(html, /<span id="title-field-choice"[^>]*>Choose<\/span>/);
+    assert.doesNotMatch(html, /<label[^>]*for="field-choice"/);
+    assert.match(html, /aria-labelledby="title-field-choice"/);
+    assert.match(html, /aria-describedby="description-field-choice"/);
   }
 });
 

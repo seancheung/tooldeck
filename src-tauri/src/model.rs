@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::HashSet, fs, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, HashSet}, ffi::OsString, fs, path::{Path, PathBuf}};
 
 pub const HOST_API_VERSION: &str = "1.2.0";
 
@@ -19,6 +19,7 @@ pub struct Config {
     #[serde(default = "crate::locale::system_locale")] pub locale: String,
     #[serde(default)] pub node_path: String,
     #[serde(default)] pub uv_path: String,
+    #[serde(default)] pub environment_variables: BTreeMap<String, String>,
 }
 
 impl Config {
@@ -37,6 +38,32 @@ impl Config {
     pub fn tools_root(&self) -> Result<&Path> {
         if !self.tools_dir.is_absolute() { return Err("Tools directory must be an absolute path".into()); }
         Ok(&self.tools_dir)
+    }
+
+    pub fn validate_environment(&self) -> Result<()> {
+        let mut names = HashSet::new();
+        for (name, value) in &self.environment_variables {
+            if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit())
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                || value.contains(['\0', '\n', '\r']) {
+                return Err("Invalid environment variable name or value".into());
+            }
+            let upper = name.to_ascii_uppercase();
+            if upper.starts_with("TOOLDECK_") {
+                return Err("Variable names starting with TOOLDECK_ are reserved".into());
+            }
+            if cfg!(windows) && !names.insert(upper) {
+                return Err("Duplicate environment variable name".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn search_path(&self) -> Option<OsString> {
+        self.environment_variables.iter()
+            .find(|(key, _)| *key == "PATH" || cfg!(windows) && key.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| OsString::from(value))
+            .or_else(|| std::env::var_os("PATH"))
     }
 
     pub fn view(self) -> ConfigView {

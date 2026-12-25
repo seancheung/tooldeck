@@ -59,13 +59,13 @@ h3 { font-size: 13px; font-weight: 600; }
 .tool-tabs > button { padding: 12px 18px; }
 .workspace { display: grid; flex: 1; min-height: 0; padding-top: 20px; }
 .parameters { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 4px 18px 0 0; }
-.parameters :is(label, .action-description, .hint, .run-footer) { -webkit-user-select: none; user-select: none; }
+.field-title, .parameters :is(label, .action-description, .hint, .run-footer) { -webkit-user-select: none; user-select: none; }
 .parameter-scroll { flex: 1; overflow: auto; scrollbar-gutter: stable; padding-right: 10px; }
 .workspace-divider { position: relative; cursor: col-resize; touch-action: none; user-select: none; }
 .workspace-divider::before { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px; background: var(--line); }
 .workspace-divider:hover::before, .workspace-divider:focus-visible::before { background: var(--accent); width: 3px; left: 3px; }
 .field { margin-bottom: 22px; min-width: 0; }
-.field > label[for]:first-child { display: block; font-size: 12px; font-weight: 500; color: var(--color-content-200); margin-bottom: 8px; }
+.field > .field-title, .field > label[for]:first-child { display: block; font-size: 12px; font-weight: 500; color: var(--color-content-200); margin-bottom: 8px; }
 .field > div:has(> input), .field > textarea { width: 100%; min-width: 0; }
 .required { color: var(--danger); }
 .input-group { display: flex; gap: 6px; min-width: 0; }
@@ -144,6 +144,19 @@ h3 { font-size: 13px; font-weight: 600; }
 .dep-original pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 12px; }
 .quiet-empty { padding: 28px 0; font-size: 12px; color: var(--color-content-300); }
 .app-dialog { background: var(--color-base-200); border-color: var(--line); }
+.app-settings { --color-content-300: color-mix(in srgb, var(--color-content-200) 84%, var(--color-base-200)); }
+.app-settings > h2 { font-size: 16px; }
+.app-settings .settings-panel :is(.hint, .text-xs) { font-size: 12px; }
+.settings-tabs > button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding-block: 11px; }
+.settings-tabs > button[aria-selected="true"] svg { color: var(--accent); }
+.settings-panel { height: 352px; padding: 24px 4px 4px; overflow-y: auto; }
+.settings-panel > .section-divider { margin-block: 20px; }
+.settings-environment { display: flex; flex-direction: column; height: 100%; }
+.settings-environment .error-text { margin: 0 0 8px; }
+@media (max-width: 660px) {
+  .settings-tabs > button { padding-inline: 8px; font-size: 12px; }
+  .settings-tabs > button svg { display: none; }
+}
 .dialog-body h3 { margin-bottom: 10px; }
 .dialog-body > p { margin-bottom: 12px; color: var(--muted); line-height: 1.7; }
 .dialog-body > .hint { font-size: 11px; color: var(--color-content-300); }
